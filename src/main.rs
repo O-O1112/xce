@@ -9,8 +9,8 @@ use clap::{Parser, Subcommand};
 use xce::codec_zstd::{auto_mode_for_bandwidth, default_threads, Mode};
 use xce::constants::{APP_NAME, DEFAULT_EXT};
 use xce::{
-    is_stream_archive, list_archive, pack_paths_ex, pack_stream, repair_and_verify, unpack_archive,
-    unpack_stream, verify_archive,
+    assoc, is_stream_archive, list_archive, pack_paths_budgeted, pack_stream, repair_and_verify,
+    unpack_archive, unpack_stream, verify_archive,
 };
 
 #[derive(Parser)]
@@ -49,6 +49,9 @@ enum Commands {
         /// Enable Solid cross-file compression (sort & merge similar files for smaller size)
         #[arg(long, default_value_t = false)]
         solid: bool,
+        /// Optional time budget in seconds for Max iterative mode (0 = run until convergence)
+        #[arg(long, default_value_t = 0)]
+        time_budget: u64,
         /// Append pure-Rust Reed-Solomon recovery record % (1-50, default 0)
         #[arg(long, default_value_t = 0)]
         recovery: u8,
@@ -85,6 +88,21 @@ enum Commands {
         #[arg(short, long)]
         output: PathBuf,
     },
+    /// Manage Windows global .xce file association and Explorer context menu (no admin required)
+    Assoc {
+        /// Register .xce double-click association and Explorer context menu (HKCU)
+        #[arg(long, default_value_t = false)]
+        install: bool,
+        /// Remove .xce file association and Explorer context menu
+        #[arg(long, default_value_t = false)]
+        remove: bool,
+        /// Also add the executable directory to the current user's PATH
+        #[arg(long, default_value_t = false)]
+        add_path: bool,
+        /// Skip adding the generic right-click "Compress with XCE" menu on all files/folders
+        #[arg(long, default_value_t = false)]
+        no_context_menu: bool,
+    },
 }
 
 pub(crate) fn fmt_bytes(b: u64) -> String {
@@ -117,6 +135,7 @@ fn main() -> Result<()> {
             threads,
             no_dedup,
             solid,
+            time_budget,
             recovery,
             stream,
         } => {
@@ -169,7 +188,7 @@ fn main() -> Result<()> {
                 return Ok(());
             }
 
-            let stats = pack_paths_ex(
+            let stats = pack_paths_budgeted(
                 &inputs,
                 &output,
                 chosen_mode,
@@ -177,6 +196,7 @@ fn main() -> Result<()> {
                 !no_dedup,
                 solid,
                 recovery,
+                time_budget,
                 true,
             )?;
             let ratio = if stats.raw_bytes == 0 {
@@ -310,6 +330,34 @@ fn main() -> Result<()> {
                 fmt_bytes(main_len),
                 output.display()
             );
+        }
+        Commands::Assoc {
+            install,
+            remove,
+            add_path,
+            no_context_menu,
+        } => {
+            if install && remove {
+                anyhow::bail!("Use either --install or --remove, not both.");
+            }
+            if install {
+                let msg = assoc::install(!no_context_menu, add_path)?;
+                println!("{msg}");
+            } else if remove {
+                let msg = assoc::remove()?;
+                println!("{msg}");
+            } else {
+                let st = assoc::status();
+                println!("OS supported      : {}", st.supported);
+                println!(".xce registered   : {}", st.registered);
+                println!("In user PATH      : {}", st.in_user_path);
+                if let Some(g) = st.gui_path {
+                    println!("GUI executable    : {}", g.display());
+                }
+                if let Some(c) = st.cli_path {
+                    println!("CLI executable    : {}", c.display());
+                }
+            }
         }
     }
     Ok(())

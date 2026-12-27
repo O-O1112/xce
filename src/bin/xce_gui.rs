@@ -17,7 +17,7 @@ use xce::codec_zstd::{default_threads, Mode};
 use xce::constants::DEFAULT_EXT;
 use xce::format::ArchiveIndex;
 use xce::{
-    is_stream_archive, list_archive, pack_paths_ex, repair_and_verify, unpack_archive,
+    assoc, is_stream_archive, list_archive, pack_paths_budgeted, repair_and_verify, unpack_archive,
     unpack_stream, verify_archive,
 };
 
@@ -289,6 +289,7 @@ enum Tab {
     Unpack,
     Inspect,
     Repair,
+    Settings,
 }
 
 enum WorkerEvent {
@@ -323,6 +324,7 @@ struct XceGuiApp {
     pack_dedup: bool,
     pack_solid: bool,
     pack_recovery: u8,
+    pack_time_budget: u64,
     pack_result: Option<PackResultView>,
     unpack_archive: Option<PathBuf>,
     unpack_dir: Option<PathBuf>,
@@ -330,6 +332,9 @@ struct XceGuiApp {
     inspect_index: Option<ArchiveIndex>,
     repair_input: Option<PathBuf>,
     repair_output: Option<PathBuf>,
+    assoc_status: assoc::AssocStatus,
+    assoc_context_menu: bool,
+    assoc_add_path: bool,
     busy_label: Option<String>,
     busy_started: Option<Instant>,
     rx: Option<Receiver<WorkerEvent>>,
@@ -348,6 +353,7 @@ impl Default for XceGuiApp {
             pack_dedup: true,
             pack_solid: true,
             pack_recovery: 0,
+            pack_time_budget: 0,
             pack_result: None,
             unpack_archive: None,
             unpack_dir: None,
@@ -355,6 +361,9 @@ impl Default for XceGuiApp {
             inspect_index: None,
             repair_input: None,
             repair_output: None,
+            assoc_status: assoc::status(),
+            assoc_context_menu: true,
+            assoc_add_path: true,
             busy_label: None,
             busy_started: None,
             rx: None,
@@ -494,6 +503,7 @@ impl XceGuiApp {
                     self.set_repair_input(p);
                 }
             }
+            Tab::Settings => {}
         }
     }
 
@@ -559,6 +569,7 @@ impl XceGuiApp {
         let dedup = self.pack_dedup;
         let solid = self.pack_solid;
         let recovery = self.pack_recovery;
+        let time_budget = self.pack_time_budget;
         let threads = default_threads();
         let (tx, rx) = mpsc::channel();
         self.busy_label = Some(format!("Compressing with {} ({threads} threads)", mode.label()));
@@ -568,7 +579,7 @@ impl XceGuiApp {
         self.rx = Some(rx);
 
         thread::spawn(move || {
-            let res = pack_paths_ex(&inputs, &out_path, mode, threads, dedup, solid, recovery, false)
+            let res = pack_paths_budgeted(&inputs, &out_path, mode, threads, dedup, solid, recovery, time_budget, false)
                 .map(|stats| PackResultView {
                     out_path,
                     files: stats.files,
@@ -809,6 +820,20 @@ impl XceGuiApp {
                     }
                 }
             });
+            if self.pack_mode == Mode::Max {
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new("Max time budget (0 = auto-stop at limit):")
+                            .size(12.5)
+                            .color(p.text_secondary),
+                    );
+                    ui.add_enabled(
+                        !self.is_busy(),
+                        egui::Slider::new(&mut self.pack_time_budget, 0..=3600).suffix(" s"),
+                    );
+                });
+            }
         });
         ui.add_space(6.0);
 
@@ -1137,6 +1162,85 @@ impl XceGuiApp {
             }
         });
     }
+
+    fn draw_settings_page(&mut self, ui: &mut egui::Ui, p: FluentPalette) {
+        ui.label(RichText::new("Settings").font(FontId::proportional(24.0)).color(p.text_primary));
+        ui.label(RichText::new("Windows global .xce association and Explorer integration (no admin required).").size(13.0).color(p.text_secondary));
+        ui.add_space(12.0);
+
+        win11_card(p).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            let state_text = if !self.assoc_status.supported {
+                "Windows only".to_string()
+            } else if self.assoc_status.registered {
+                "Registered (HKCU)".to_string()
+            } else {
+                "Not registered".to_string()
+            };
+            ui.horizontal(|ui| {
+                ui.vertical(|ui| {
+                    ui.label(RichText::new(".xce global file association").size(14.0).color(p.text_primary));
+                    ui.label(
+                        RichText::new(format!(
+                            "Status: {state_text}  |  User PATH: {}",
+                            if self.assoc_status.in_user_path { "Yes" } else { "No" }
+                        ))
+                        .size(12.0)
+                        .color(p.text_secondary),
+                    );
+                });
+            });
+            ui.add_space(10.0);
+            ui.separator();
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                ui.vertical(|ui| {
+                    ui.label(RichText::new("Explorer right-click \"Compress with XCE\"").size(13.5).color(p.text_primary));
+                    ui.label(RichText::new("Adds context menu entry on all files and folders.").size(12.0).color(p.text_secondary));
+                });
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    fluent_toggle(ui, p, &mut self.assoc_context_menu, self.assoc_status.supported);
+                });
+            });
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                ui.vertical(|ui| {
+                    ui.label(RichText::new("Add `xce` directory to user PATH").size(13.5).color(p.text_primary));
+                    ui.label(RichText::new("Use `xce` directly in any new terminal window.").size(12.0).color(p.text_secondary));
+                });
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    fluent_toggle(ui, p, &mut self.assoc_add_path, self.assoc_status.supported);
+                });
+            });
+            ui.add_space(12.0);
+            ui.horizontal(|ui| {
+                if accent_button(
+                    ui,
+                    p,
+                    self.assoc_status.supported,
+                    "Register .xce",
+                    140.0,
+                ) {
+                    match assoc::install(self.assoc_context_menu, self.assoc_add_path) {
+                        Ok(msg) => {
+                            self.assoc_status = assoc::status();
+                            self.banner = Some((true, msg));
+                        }
+                        Err(e) => self.banner = Some((false, format!("{e:#}"))),
+                    }
+                }
+                if secondary_button(ui, p, self.assoc_status.supported, "Remove association") {
+                    match assoc::remove() {
+                        Ok(msg) => {
+                            self.assoc_status = assoc::status();
+                            self.banner = Some((true, msg));
+                        }
+                        Err(e) => self.banner = Some((false, format!("{e:#}"))),
+                    }
+                }
+            });
+        });
+    }
 }
 
 impl eframe::App for XceGuiApp {
@@ -1188,6 +1292,12 @@ impl eframe::App for XceGuiApp {
                     self.tab = Tab::Repair;
                     self.banner = None;
                 }
+                ui.add_space(2.0);
+                if nav_item(ui, p, self.tab == Tab::Settings, enabled, "@", "Settings") {
+                    self.tab = Tab::Settings;
+                    self.assoc_status = assoc::status();
+                    self.banner = None;
+                }
 
                 ui.with_layout(Layout::bottom_up(Align::LEFT), |ui| {
                     ui.add_space(4.0);
@@ -1216,6 +1326,7 @@ impl eframe::App for XceGuiApp {
                         Tab::Unpack => self.draw_unpack_page(ui, p),
                         Tab::Inspect => self.draw_inspect_page(ui, p),
                         Tab::Repair => self.draw_repair_page(ui, p),
+                        Tab::Settings => self.draw_settings_page(ui, p),
                     }
 
                     if let Some(label) = &self.busy_label {
@@ -1255,6 +1366,43 @@ impl eframe::App for XceGuiApp {
     }
 }
 
+fn build_initial_app() -> XceGuiApp {
+    let mut app = XceGuiApp::default();
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.is_empty() {
+        return app;
+    }
+    match args[0].as_str() {
+        "--pack" if args.len() >= 2 => {
+            app.tab = Tab::Pack;
+            for raw in &args[1..] {
+                let p = PathBuf::from(raw);
+                if p.exists() && !app.pack_inputs.contains(&p) {
+                    app.pack_inputs.push(p);
+                }
+            }
+            app.suggest_pack_output();
+        }
+        "--unpack" if args.len() >= 2 => {
+            let p = PathBuf::from(&args[1]);
+            app.tab = Tab::Unpack;
+            if p.exists() {
+                app.unpack_dir = p.parent().map(|d| d.join("extracted"));
+                app.unpack_archive = Some(p);
+            }
+        }
+        raw => {
+            // 雙擊 .xce 檔時預設載入 Inspect 分頁顯示完整內容與一鍵 Verify
+            let p = PathBuf::from(raw);
+            if p.exists() {
+                app.tab = Tab::Inspect;
+                app.load_inspect_archive(p);
+            }
+        }
+    }
+    app
+}
+
 fn main() -> eframe::Result<()> {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
@@ -1269,7 +1417,7 @@ fn main() -> eframe::Result<()> {
         Box::new(|cc| {
             setup_fonts(&cc.egui_ctx);
             apply_fluent_theme(&cc.egui_ctx, FluentPalette::dark());
-            Ok(Box::new(XceGuiApp::default()))
+            Ok(Box::new(build_initial_app()))
         }),
     )
 }

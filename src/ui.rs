@@ -7,7 +7,7 @@ use rfd::FileDialog;
 use xce::codec_zstd::{auto_mode_for_bandwidth, default_threads, Mode};
 use xce::constants::{APP_NAME, DEFAULT_EXT};
 use xce::{
-    is_stream_archive, list_archive, pack_paths_ex, repair_and_verify, unpack_archive,
+    is_stream_archive, list_archive, pack_paths_budgeted, repair_and_verify, unpack_archive,
     unpack_stream, verify_archive,
 };
 
@@ -182,6 +182,12 @@ fn action_pack() -> Result<()> {
         _ => Mode::Fast,
     };
 
+    let time_budget: u64 = if chosen_mode == Mode::Max {
+        let tb_s = prompt_default("Max time budget in seconds (0 = auto-stop at limit)", "0")?;
+        tb_s.parse::<u64>().unwrap_or(0)
+    } else {
+        0
+    };
     let enable_solid = prompt_yes_no("Enable Solid cross-file compression (smaller for folders)?", false)?;
     let enable_dedup = prompt_yes_no("Enable FastCDC cross-file deduplication?", true)?;
     let rec_s = prompt_default("Reed-Solomon recovery record % (0 to disable, 1-50)", "0")?;
@@ -189,7 +195,7 @@ fn action_pack() -> Result<()> {
     let threads = default_threads();
 
     println!("\nPacking...");
-    let stats = pack_paths_ex(
+    let stats = pack_paths_budgeted(
         &inputs,
         &out_path,
         chosen_mode,
@@ -197,6 +203,7 @@ fn action_pack() -> Result<()> {
         enable_dedup,
         enable_solid,
         recovery,
+        time_budget,
         true,
     )?;
     let ratio = if stats.raw_bytes == 0 {

@@ -29,6 +29,7 @@ pub enum CodecId {
     ColumnarCsv = 12,
     RawMediaDelta = 13,
     LeptonJpeg = 14,
+    RecursiveChain = 15,
 }
 
 impl CodecId {
@@ -49,6 +50,7 @@ impl CodecId {
             12 => Ok(CodecId::ColumnarCsv),
             13 => Ok(CodecId::RawMediaDelta),
             14 => Ok(CodecId::LeptonJpeg),
+            15 => Ok(CodecId::RecursiveChain),
             other => bail!("不支援的 codec_id: {other}"),
         }
     }
@@ -70,6 +72,7 @@ impl CodecId {
             CodecId::ColumnarCsv => "csv-col",
             CodecId::RawMediaDelta => "rawmedia",
             CodecId::LeptonJpeg => "lepton-jpg",
+            CodecId::RecursiveChain => "chain-max",
         }
     }
 }

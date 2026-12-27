@@ -1,3 +1,4 @@
+pub mod assoc;
 pub mod classifier;
 pub mod codec_bcj;
 pub mod codec_bcj2;
@@ -104,6 +105,143 @@ fn guard_smaller<'a>(
 
 /// 智慧精準分派（Smart Routing）：直接依 FileClass 與 Mode 送入最適合管線，
 /// 徹底告別浪費 CPU 與電量的全體陪跑競速，同時保證零負壓縮與 100% 位元無損。
+const MAX_RECURSIVE_DEPTH: usize = 4;
+
+fn wrap_recursive(
+    inner_codec: CodecId,
+    inner_raw_len: usize,
+    inner_comp_len: usize,
+    outer_codec: CodecId,
+    outer_payload: &[u8],
+) -> Vec<u8> {
+    let mut out = Vec::with_capacity(1 + 8 + 8 + 1 + outer_payload.len());
+    out.push(inner_codec as u8);
+    out.extend_from_slice(&(inner_raw_len as u64).to_le_bytes());
+    out.extend_from_slice(&(inner_comp_len as u64).to_le_bytes());
+    out.push(outer_codec as u8);
+    out.extend_from_slice(outer_payload);
+    out
+}
+
+fn decode_recursive(encoded: &[u8], expected_raw_len: usize, depth: usize) -> Result<Vec<u8>> {
+    if depth > MAX_RECURSIVE_DEPTH {
+        bail!("RecursiveChain 遞迴深度超過安全上限 ({MAX_RECURSIVE_DEPTH})");
+    }
+    if encoded.len() < 18 {
+        bail!("RecursiveChain 區塊長度不足");
+    }
+    let inner_codec = CodecId::from_u8(encoded[0])?;
+    let inner_raw_len = u64::from_le_bytes(encoded[1..9].try_into()?) as usize;
+    let inner_comp_len = u64::from_le_bytes(encoded[9..17].try_into()?) as usize;
+    let outer_codec = CodecId::from_u8(encoded[17])?;
+    if inner_raw_len != expected_raw_len {
+        bail!(
+            "RecursiveChain 原始長度不符（預期 {expected_raw_len}，實際 {inner_raw_len}）"
+        );
+    }
+    let inner_payload = decode_chunk_bytes_inner(outer_codec, &encoded[18..], inner_comp_len, depth + 1)?;
+    decode_chunk_bytes_inner(inner_codec, &inner_payload, inner_raw_len, depth + 1)
+}
+
+fn has_time_left(deadline: Option<Instant>) -> bool {
+    deadline.map(|d| Instant::now() < d).unwrap_or(true)
+}
+
+/// `Max` 迭代極限壓榨：多輪套用異質引擎與二次壓縮（RecursiveChain），
+/// 直到「無實質進步（< 64B 且 < 0.01%）」或達時間預算自動停止！
+fn encode_max_iterative<'a>(
+    data: &'a [u8],
+    class: FileClass,
+    threads: u32,
+    deadline: Option<Instant>,
+    pb: Option<&ProgressBar>,
+    base_label: &str,
+) -> Result<(CodecId, Cow<'a, [u8]>)> {
+    // Pass 1：先拿智慧精準分派 Ultra 的最強基準作為起跑線
+    let (mut best_codec, mut best_cow) =
+        encode_chunk(data, class, Mode::Ultra, threads, pb, base_label)?;
+
+    if data.is_empty() || !has_time_left(deadline) {
+        return Ok((best_codec, best_cow));
+    }
+
+    // Pass 2：異質極限挑戰（針對不同類別補上 CM / BCJ3 / Zstd-22 LDM）
+    let mut best_len = best_cow.len();
+    if class != FileClass::HighEntropy && has_time_left(deadline) {
+        if let Some(bar) = pb {
+            bar.set_message(format!("{base_label} [max pass 1: hetero]"));
+        }
+        let hetero = match class {
+            FileClass::X86Binary => codec_bcj2::encode_max_hybrid(data).map(|v| (CodecId::MaxBcj2, v)),
+            _ => codec_cm::compress(data).map(|v| (CodecId::Cm, v)),
+        };
+        if let Ok((hc, hpayload)) = hetero {
+            if hpayload.len() < best_len {
+                best_codec = hc;
+                best_len = hpayload.len();
+                best_cow = Cow::Owned(hpayload);
+            }
+        }
+    }
+
+    // Pass 3+：迭代遞迴二次壓榨（最多 MAX_RECURSIVE_DEPTH 層，達極限點立刻自動停止）
+    for pass in 1..=MAX_RECURSIVE_DEPTH {
+        if !has_time_left(deadline) || best_codec == CodecId::Store || best_len < 128 {
+            break;
+        }
+        if let Some(bar) = pb {
+            bar.set_message(format!(
+                "{base_label} [max iter {pass}/{MAX_RECURSIVE_DEPTH} | {} B]",
+                best_len
+            ));
+        }
+
+        let inner_bytes = best_cow.as_ref();
+        let inner_codec = best_codec;
+        let inner_raw_len = data.len();
+        let inner_comp_len = inner_bytes.len();
+
+        // 測試兩種異質外層：Zstd-22 LDM 與 LZMA2-9e（避免只重跑同一個引擎做白工）
+        let mut best_wrapped: Option<Vec<u8>> = None;
+        let mut best_wrapped_len = best_len;
+
+        if has_time_left(deadline) {
+            if let Ok(z22) = codec_zstd::compress_ultra_ldm(inner_bytes, (threads / 2).clamp(1, 4)) {
+                let w = wrap_recursive(inner_codec, inner_raw_len, inner_comp_len, CodecId::Zstd, &z22);
+                if w.len() < best_wrapped_len {
+                    best_wrapped_len = w.len();
+                    best_wrapped = Some(w);
+                }
+            }
+        }
+        if has_time_left(deadline) && inner_codec != CodecId::Lzma2 {
+            if let Ok(lz) = codec_lzma::compress_ultra(inner_bytes) {
+                let w = wrap_recursive(inner_codec, inner_raw_len, inner_comp_len, CodecId::Lzma2, &lz);
+                if w.len() < best_wrapped_len {
+                    best_wrapped = Some(w);
+                }
+            }
+        }
+
+        let Some(winner) = best_wrapped else {
+            // 已達極限點，再包也不會更小，立刻停止！
+            break;
+        };
+        let saved = best_len.saturating_sub(winner.len());
+        let rel_tiny = (saved as u128) * 10_000 < (best_len as u128); // < 0.01%
+        best_codec = CodecId::RecursiveChain;
+        best_len = winner.len();
+        best_cow = Cow::Owned(winner);
+
+        if saved < 64 && rel_tiny {
+            // 收益收斂，到達實用極限點自動停止
+            break;
+        }
+    }
+
+    Ok((best_codec, best_cow))
+}
+
 fn encode_chunk<'a>(
     data: &'a [u8],
     class: FileClass,
@@ -116,6 +254,10 @@ fn encode_chunk<'a>(
     let is_ultra = mode == Mode::Ultra;
     let is_max = mode == Mode::Max;
     let use_lzma2 = is_ultra || is_max;
+
+    if is_max {
+        return encode_max_iterative(data, class, threads, None, pb, base_label);
+    }
 
     if let Some(bar) = pb {
         bar.set_message(format!("{base_label} [{}]", mode.label()));
@@ -279,6 +421,15 @@ pub fn is_stream_archive(path: &Path) -> Result<bool> {
 }
 
 pub fn decode_chunk_bytes(codec: CodecId, payload: &[u8], raw_len: usize) -> Result<Vec<u8>> {
+    decode_chunk_bytes_inner(codec, payload, raw_len, 0)
+}
+
+fn decode_chunk_bytes_inner(
+    codec: CodecId,
+    payload: &[u8],
+    raw_len: usize,
+    depth: usize,
+) -> Result<Vec<u8>> {
     match codec {
         CodecId::Store => {
             if payload.len() != raw_len {
@@ -308,6 +459,7 @@ pub fn decode_chunk_bytes(codec: CodecId, payload: &[u8], raw_len: usize) -> Res
         CodecId::ColumnarCsv => codec_csv::decode(payload, raw_len),
         CodecId::RawMediaDelta => codec_rawmedia::decode(payload, raw_len),
         CodecId::LeptonJpeg => codec_jpeg::decode(payload, raw_len),
+        CodecId::RecursiveChain => decode_recursive(payload, raw_len, depth),
         CodecId::MediaLossy => bail!("目前版本尚未啟用 MediaLossy 解碼"),
     }
 }
@@ -375,9 +527,9 @@ fn probe_file(path: &Path, rel_path: &str) -> Result<ProbedFile> {
     })
 }
 
-/// 完整版封存 API：支援智慧精準分派、Solid 跨檔排序合併、FastCDC 去重與 Reed-Solomon 恢復記錄。
+/// 支援時間預算與多區塊並行壓縮的完整版封存 API。
 #[allow(clippy::too_many_arguments)]
-pub fn pack_paths_ex(
+pub fn pack_paths_budgeted(
     inputs: &[PathBuf],
     output: &Path,
     mode: Mode,
@@ -385,9 +537,15 @@ pub fn pack_paths_ex(
     enable_dedup: bool,
     enable_solid: bool,
     recovery_percent: u8,
+    time_budget_secs: u64,
     show_progress: bool,
 ) -> Result<PackStats> {
     let t0 = Instant::now();
+    let deadline = if mode == Mode::Max && time_budget_secs > 0 {
+        Some(t0 + Duration::from_secs(time_budget_secs))
+    } else {
+        None
+    };
     let raw_files = collect_inputs(inputs)?;
     if raw_files.is_empty() {
         bail!("沒有可封存的檔案");
@@ -586,11 +744,15 @@ pub fn pack_paths_ex(
         s_pos = batch_end;
     }
 
-    // 3. 打包獨立專屬檔案（JPEG / CSV / JSONL / BMP-WAV / 高熵 / 大型檔）
-    let mut buf = vec![0u8; chunk_cap];
+    // 3. 打包獨立專屬檔案（Ultra/Max 大檔自動啟用「安全多區塊並行壓縮」，保持順序 100% 決定性）
+    let batch_workers: usize = match mode {
+        Mode::Ultra => (threads as usize).clamp(1, 4), // 64 MiB LZMA2 字典 × 4 ≒ ~3 GB 尖峰 RAM，兼顧速度與防 OOM
+        Mode::Max => (threads as usize).clamp(1, 3),
+        _ => 1,
+    };
+
     for pf in &individual_files {
         pb.set_message(pf.rel_path.clone());
-        // 專屬單檔格式（JPEG/CSV/JSONL/BMP-WAV）若小於 chunk_cap，單塊直讀最大化效益
         let whole_single = matches!(
             pf.class,
             FileClass::Jpeg | FileClass::Csv | FileClass::StructuredJsonl | FileClass::RawMediaBmpWav
@@ -603,77 +765,184 @@ pub fn pack_paths_ex(
         let mut used_codecs = BTreeSet::new();
         let mut file_raw = 0u64;
 
-        loop {
-            let mut filled = 0usize;
-            while filled < chunk_cap {
-                let n = reader.read(&mut buf[filled..])?;
-                if n == 0 {
+        if batch_workers > 1 && pf.size > chunk_cap as u64 && !whole_single {
+            // 多區塊批次並行模式（如 1 GB enwik9 = 16 × 64 MiB 塊，分批 4 塊同時壓！）
+            let pb_ref = if show_progress { Some(&pb) } else { None };
+            loop {
+                let mut batch: Vec<Vec<u8>> = Vec::with_capacity(batch_workers);
+                for _ in 0..batch_workers {
+                    let mut buf = vec![0u8; chunk_cap];
+                    let mut filled = 0usize;
+                    while filled < chunk_cap {
+                        let n = reader.read(&mut buf[filled..])?;
+                        if n == 0 {
+                            break;
+                        }
+                        filled += n;
+                    }
+                    if filled == 0 {
+                        break;
+                    }
+                    buf.truncate(filled);
+                    batch.push(buf);
+                }
+                if batch.is_empty() {
                     break;
                 }
-                filled += n;
+
+                if let Some(bar) = pb_ref {
+                    bar.set_message(format!(
+                        "{} [{} parallel ×{}]",
+                        pf.rel_path,
+                        mode.label(),
+                        batch.len()
+                    ));
+                }
+
+                let results: Vec<Result<([u8; 32], CodecId, Vec<u8>, usize)>> =
+                    std::thread::scope(|s| {
+                        let handles: Vec<_> = batch
+                            .iter()
+                            .map(|slice| {
+                                s.spawn(move || {
+                                    let chash = *blake3::hash(slice).as_bytes();
+                                    let (codec, payload) = if mode == Mode::Max {
+                                        encode_max_iterative(
+                                            slice,
+                                            pf.class,
+                                            1,
+                                            deadline,
+                                            None,
+                                            &pf.rel_path,
+                                        )?
+                                    } else {
+                                        encode_chunk(
+                                            slice,
+                                            pf.class,
+                                            mode,
+                                            1,
+                                            None,
+                                            &pf.rel_path,
+                                        )?
+                                    };
+                                    Ok((chash, codec, payload.into_owned(), slice.len()))
+                                })
+                            })
+                            .collect();
+                        handles
+                            .into_iter()
+                            .map(|h| h.join().unwrap())
+                            .collect()
+                    });
+
+                // 嚴格依原始區塊順序寫入，確保位元組決定性一致
+                for (slice, res) in batch.iter().zip(results.into_iter()) {
+                    let (chunk_hash, codec, payload, raw_len) = res?;
+                    file_hasher.update(slice);
+                    file_raw += raw_len as u64;
+                    used_codecs.insert(codec.label());
+                    let (cref, next_off) = write_chunk(
+                        &mut writer,
+                        offset,
+                        codec,
+                        raw_len as u64,
+                        &chunk_hash,
+                        &payload,
+                    )?;
+                    offset = next_off;
+                    comp_total += cref.comp_len;
+                    chunks.push(cref);
+                    pb.inc(raw_len as u64);
+                }
             }
-            if filled == 0 {
-                break;
-            }
-            let block = &buf[..filled];
+        } else {
+            let mut buf = vec![0u8; chunk_cap];
+            loop {
+                let mut filled = 0usize;
+                while filled < chunk_cap {
+                    let n = reader.read(&mut buf[filled..])?;
+                    if n == 0 {
+                        break;
+                    }
+                    filled += n;
+                }
+                if filled == 0 {
+                    break;
+                }
+                let block = &buf[..filled];
 
-            let use_cdc = enable_dedup
-                && !whole_single
-                && !matches!(mode, Mode::Ultra | Mode::Max)
-                && !matches!(
-                    pf.class,
-                    FileClass::Jpeg | FileClass::Csv | FileClass::StructuredJsonl | FileClass::RawMediaBmpWav
-                );
-            let sub_ranges = if use_cdc {
-                dedup::split_ranges(block)
-            } else {
-                vec![0..block.len()]
-            };
+                let use_cdc = enable_dedup
+                    && !whole_single
+                    && !matches!(mode, Mode::Ultra | Mode::Max)
+                    && !matches!(
+                        pf.class,
+                        FileClass::Jpeg
+                            | FileClass::Csv
+                            | FileClass::StructuredJsonl
+                            | FileClass::RawMediaBmpWav
+                    );
+                let sub_ranges = if use_cdc {
+                    dedup::split_ranges(block)
+                } else {
+                    vec![0..block.len()]
+                };
 
-            for range in sub_ranges {
-                let slice = &block[range];
-                file_hasher.update(slice);
-                let chunk_hash = *blake3::hash(slice).as_bytes();
-                file_raw += slice.len() as u64;
+                for range in sub_ranges {
+                    let slice = &block[range];
+                    file_hasher.update(slice);
+                    let chunk_hash = *blake3::hash(slice).as_bytes();
+                    file_raw += slice.len() as u64;
 
-                if enable_dedup && !whole_single {
-                    if let Some(existing) = seen_chunks.get(&chunk_hash) {
-                        if existing.raw_len == slice.len() as u64 {
-                            used_codecs.insert("dedup");
-                            dedup_saved += existing.comp_len;
-                            dedup_chunks += 1;
-                            chunks.push(existing.clone());
-                            pb.inc(slice.len() as u64);
-                            continue;
+                    if enable_dedup && !whole_single {
+                        if let Some(existing) = seen_chunks.get(&chunk_hash) {
+                            if existing.raw_len == slice.len() as u64 {
+                                used_codecs.insert("dedup");
+                                dedup_saved += existing.comp_len;
+                                dedup_chunks += 1;
+                                chunks.push(existing.clone());
+                                pb.inc(slice.len() as u64);
+                                continue;
+                            }
                         }
                     }
-                }
 
-                let (codec, payload) = encode_chunk(
-                    slice,
-                    pf.class,
-                    mode,
-                    threads,
-                    if show_progress { Some(&pb) } else { None },
-                    &pf.rel_path,
-                )?;
-                used_codecs.insert(codec.label());
+                    let (codec, payload) = if mode == Mode::Max {
+                        encode_max_iterative(
+                            slice,
+                            pf.class,
+                            threads,
+                            deadline,
+                            if show_progress { Some(&pb) } else { None },
+                            &pf.rel_path,
+                        )?
+                    } else {
+                        encode_chunk(
+                            slice,
+                            pf.class,
+                            mode,
+                            threads,
+                            if show_progress { Some(&pb) } else { None },
+                            &pf.rel_path,
+                        )?
+                    };
+                    used_codecs.insert(codec.label());
 
-                let (cref, next_off) = write_chunk(
-                    &mut writer,
-                    offset,
-                    codec,
-                    slice.len() as u64,
-                    &chunk_hash,
-                    &payload,
-                )?;
-                offset = next_off;
-                comp_total += cref.comp_len;
-                if enable_dedup && !whole_single {
-                    seen_chunks.insert(chunk_hash, cref.clone());
+                    let (cref, next_off) = write_chunk(
+                        &mut writer,
+                        offset,
+                        codec,
+                        slice.len() as u64,
+                        &chunk_hash,
+                        &payload,
+                    )?;
+                    offset = next_off;
+                    comp_total += cref.comp_len;
+                    if enable_dedup && !whole_single {
+                        seen_chunks.insert(chunk_hash, cref.clone());
+                    }
+                    chunks.push(cref);
+                    pb.inc(slice.len() as u64);
                 }
-                chunks.push(cref);
-                pb.inc(slice.len() as u64);
             }
         }
 
@@ -718,6 +987,31 @@ pub fn pack_paths_ex(
         elapsed_secs: t0.elapsed().as_secs_f64(),
         codec_counts: codec_tally.into_iter().collect(),
     })
+}
+
+/// 向後相容的完整封存入口（預設無限時間預算直到收斂）。
+#[allow(clippy::too_many_arguments)]
+pub fn pack_paths_ex(
+    inputs: &[PathBuf],
+    output: &Path,
+    mode: Mode,
+    threads: u32,
+    enable_dedup: bool,
+    enable_solid: bool,
+    recovery_percent: u8,
+    show_progress: bool,
+) -> Result<PackStats> {
+    pack_paths_budgeted(
+        inputs,
+        output,
+        mode,
+        threads,
+        enable_dedup,
+        enable_solid,
+        recovery_percent,
+        0,
+        show_progress,
+    )
 }
 
 /// 向後相容的選項封存入口（預設 solid = false）。

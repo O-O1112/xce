@@ -33,6 +33,7 @@
 | `12` | `ColumnarCsv` | `CSV1` 純 Rust CSV/TSV 列式＋整數 Delta＋字典＋例外行旁路＋Zstd/LZMA2 |
 | `13` | `RawMediaDelta` | `RMD1` 未壓縮 PCM WAV / BI_RGB BMP 保留檔頭＋通道分離＋一階 Delta＋Zstd/LZMA2 |
 | `14` | `LeptonJpeg` | Microsoft 官方純 Rust `lepton_jpeg` 100% 位元級無損 JPEG 重編碼 |
+| `15` | `RecursiveChain` | `Max` 迭代極限壓榨封裝：`inner_codec(1B)` + `inner_raw_len(u64)` + `inner_comp_len(u64)` + `outer_codec(1B)` + `outer_payload`（最多 4 層，達極限點自動收斂停止） |
 
 ## 2. 串流模式 Frame 格式（`flags & 0x0001`）
 不依賴 `seek`，支援 `stdin`/`stdout` 即時管線：

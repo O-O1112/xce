@@ -13,15 +13,22 @@ A portable, pure-Rust adaptive lossless compressor shipping **both a native desk
   - **JPEG Lossless Recompression** via Microsoft's pure-Rust [`lepton_jpeg`](https://github.com/microsoft/lepton_jpeg_rust) (round-trip verified before storing)
   - **Columnar JSONL & CSV/TSV** (dictionary + integer delta + exact line-ending/exception bypass)
   - **Uncompressed WAV (PCM) & BMP (BI_RGB)** channel de-interleave + 1st-order delta
-- **Modes**: **Fast** (`Zstd-3`), **Balanced** (`Zstd-9`), **Extreme** (`Zstd-19`), **Ultra** (`LZMA2-9e` / `BCJ2` / `Precomp`), **Max** (`Ultra` + bounded-RAM pure-integer PAQ8-core 12-model Context Mixing + `BCJ3`)
+- **Modes**: **Fast** (`Zstd-3`), **Balanced** (`Zstd-9`), **Extreme** (`Zstd-19`), **Ultra** (bounded-RAM **parallel multi-chunk** `LZMA2-9e` / `BCJ2` / `Precomp`), **Max** (iterative multi-pass + bounded-RAM pure-integer PAQ8-core 12-model Context Mixing + `BCJ3` + `RecursiveChain`, **auto-stops at convergence** or optional `--time-budget <secs>`)
+- **Windows Global `.xce` Association** (zero admin required via `HKCU\Software\Classes`): double-click any `.xce` to open in `xce-gui`, right-click **"Extract with XCE"** / **"Compress with XCE"**, and optional user `PATH` setup right inside **Settings** or `xce assoc --install`
 - **FastCDC** cross-file deduplication (`256 KiB – 4 MiB` rolling Gear hash)
 - **Reed-Solomon** recovery record (`--recovery 1..50`, `REC!` footer) with `repair` command
 - **BLAKE3** verification on every chunk and every file + Zip Slip path traversal protection
 
 ## Real-World Highlights (Local Release Builds)
-- `cloudtime.exe` (`12.96 MB`) -> **`2.85 MB` (`22.02%`, 4.55x smaller)** in **`8.89 s`** (`Ultra`, `lzma2+bcj2`)
-- `astrobox-creator-console.exe` (`26.62 MB`) -> **`11.85 MB` (`44.51%`)** (`lzma2+bcj2`, smaller than raw C `liblzma -9e + BCJ`)
-- Structured JSONL logs -> **`3.88%`** ratio with zero-allocation columnar encoding
+- **`enwik9` (1.00 GB English Wikipedia XML, Hutter Prize corpus)**:
+  - Official `enwik9.zip` (ZIP): `322.59 MB` (`32.26%`)
+  - `XCE Fast` (`Zstd-3`): **`320.58 MB` (`32.06%`)** in **`9.95 s`** (`100.5 MB/s`)
+  - `XCE Balanced` (`Zstd-9`): **`295.04 MB` (`29.50%`)** in **`33.75 s`** (`29.6 MB/s`)
+  - `XCE Ultra` (parallel ×4 `LZMA2-9e`): **`219.76 MB` (`21.98%`)** in **`265.42 s`** (`-102.83 MB` smaller than ZIP!)
+- `cloudtime.exe` (`12.96 MB`) -> **`2.85 MB` (`22.02%`, 4.55x smaller)** in **`5.81 s`** (`Ultra`, `lzma2+bcj2`)
+- `astrobox-creator-console.exe` (`26.62 MB`) -> **`11.85 MB` (`44.51%`)** in **`12.83 s`** (`lzma2+bcj2`)
+- `xce/src/` (19 Rust files, `242.77 KB`) -> `63.87 KB` normal vs **`46.60 KB` (`19.20%`)** with `--solid` (`-27.0%`)
+- `sample.jpg` (`10.73 KB`) -> **`7.74 KB` payload (`-27.9%` lossless)** via `lepton_jpeg`
 
 ## Build From Source
 
@@ -50,6 +57,10 @@ xce pack ./my_folder -o - --stream | ssh user@host "xce unpack - -o ./restored -
 xce list backup.xce
 xce verify backup.xce
 xce repair damaged.xce -o fixed.xce
+
+# Register Windows global .xce association, right-click menu & user PATH (no admin required)
+xce assoc --install --add-path
+xce assoc --remove
 ```
 
 > **Windows PowerShell 5.1 tip**: Use `cmd /c "xce.exe pack ... -o - --stream | xce.exe unpack - -o ... --stream"` for binary piping (PowerShell 5.1 converts piped stdout to text).

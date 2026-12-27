@@ -564,3 +564,35 @@ fn lepton_jpeg_lossless_recompression_roundtrip() {
     let restored = codec_jpeg::decode(&packed, jpeg.len()).unwrap();
     assert_eq!(restored.as_slice(), jpeg.as_slice(), "Lepton JPEG 必須 100% 位元級一致還原");
 }
+
+#[test]
+fn max_iterative_convergence_roundtrip() {
+    let root = make_temp_dir("max_iter");
+    let src = root.join("sample.csv");
+    let mut csv = b"ts,service,level,code,latency,msg\n".to_vec();
+    for i in 0..800i64 {
+        let svc = ["edge", "auth", "pay", "worker"][(i as usize) % 4];
+        csv.extend_from_slice(
+            format!("{},{svc},INFO,200,{},request completed ok\n", 1766800000 + i * 7, (i * 13) % 400)
+                .as_bytes(),
+        );
+    }
+    fs::write(&src, &csv).unwrap();
+
+    let arch_ultra = root.join("u.xce");
+    let arch_max = root.join("m.xce");
+    let st_u = pack_paths_ex(&[src.clone()], &arch_ultra, Mode::Ultra, 2, true, false, 0, false).unwrap();
+    let st_m = pack_paths_ex(&[src.clone()], &arch_max, Mode::Max, 2, true, false, 0, false).unwrap();
+    assert!(
+        st_m.archive_bytes <= st_u.archive_bytes,
+        "Max 迭代極限壓縮必須保證 <= Ultra（max={}, ultra={}）",
+        st_m.archive_bytes,
+        st_u.archive_bytes
+    );
+
+    let out = root.join("out");
+    unpack_archive(&arch_max, &out, false).unwrap();
+    assert_eq!(fs::read(out.join("sample.csv")).unwrap(), csv);
+
+    let _ = fs::remove_dir_all(&root);
+}
