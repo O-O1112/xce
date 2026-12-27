@@ -1,0 +1,37 @@
+[package]
+name = "xce"
+version = "0.1.0"
+edition = "2021"
+description = "Adaptive lossless-first extreme compressor (CLI + GUI, pure Rust core)"
+
+[[bin]]
+name = "xce"
+path = "src/main.rs"
+
+[[bin]]
+name = "xce-gui"
+path = "src/bin/xce_gui.rs"
+
+[dependencies]
+anyhow = "1"
+blake3 = "1"
+clap = { version = "4", features = ["derive"] }
+eframe = { version = "0.38", default-features = false, features = ["default_fonts", "clipboard", "glow", "x11", "wayland"] }
+# Pure-Rust deflate/zlib/gzip backend for lossless precomp stream unpacking
+flate2 = "1"
+indicatif = "0.17"
+# Pure-Rust LZMA2 encoder/decoder for Ultra archival mode (zero C deps)
+lzma-rust2 = { version = "0.27", default-features = false, features = ["std", "encoder", "optimization"] }
+reed-solomon-erasure = "6"
+# Native OS file picker (Windows File Explorer / macOS Finder / Linux GTK)
+rfd = "0.15"
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+walkdir = "2"
+zstd = { version = "0.13", features = ["zstdmt"] }
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+strip = true

@@ -1,0 +1,305 @@
+mod ui;
+
+use std::io::{BufReader, BufWriter};
+use std::path::PathBuf;
+
+use anyhow::Result;
+use clap::{Parser, Subcommand};
+
+use xce::codec_zstd::{auto_mode_for_bandwidth, default_threads, Mode};
+use xce::constants::{APP_NAME, DEFAULT_EXT};
+use xce::{
+    is_stream_archive, list_archive, pack_paths_with_options, pack_stream, repair_and_verify,
+    unpack_archive, unpack_stream, verify_archive,
+};
+
+#[derive(Parser)]
+#[command(
+    name = APP_NAME,
+    version,
+    about = "Portable pure-Rust adaptive lossless compressor (Zstd + FastCDC + JSONL columnar + BCJ + Reed-Solomon). Run with no arguments for interactive menu."
+)]
+struct Cli {
+    #[command(subcommand)]
+    command: Option<Commands>,
+}
+
+#[derive(Subcommand)]
+enum Commands {
+    /// Pack files or folders into an .xce archive
+    Pack {
+        /// One or more input files or directories
+        #[arg(required = true)]
+        inputs: Vec<PathBuf>,
+        /// Output archive path (use `-` with --stream to write to stdout)
+        #[arg(short, long)]
+        output: PathBuf,
+        /// Compression mode (fast / balanced / extreme / ultra / max)
+        #[arg(short, long, value_enum)]
+        mode: Option<Mode>,
+        /// Target network bandwidth in MB/s for auto mode selection
+        #[arg(short, long)]
+        bandwidth: Option<f64>,
+        /// Compression worker threads (auto-detected up to 16)
+        #[arg(short, long)]
+        threads: Option<u32>,
+        /// Disable FastCDC cross-file deduplication
+        #[arg(long, default_value_t = false)]
+        no_dedup: bool,
+        /// Append pure-Rust Reed-Solomon recovery record % (1-50, default 0)
+        #[arg(long, default_value_t = 0)]
+        recovery: u8,
+        /// Enable portable streaming mode (no seek required; pairs with `-o -`)
+        #[arg(long, default_value_t = false)]
+        stream: bool,
+    },
+    /// Unpack an .xce archive or stream with full BLAKE3 verification (auto-detects stream format)
+    Unpack {
+        /// Archive path (use `-` to read a stream from stdin)
+        archive: PathBuf,
+        /// Destination directory
+        #[arg(short, long, default_value = ".")]
+        output: PathBuf,
+        /// Force reading as portable stream format
+        #[arg(long, default_value_t = false)]
+        stream: bool,
+    },
+    /// List archive entries, sizes, and codecs used
+    List {
+        /// Archive path (.xce)
+        archive: PathBuf,
+    },
+    /// Verify BLAKE3 integrity of every chunk and file in an archive
+    Verify {
+        /// Archive path (.xce)
+        archive: PathBuf,
+    },
+    /// Repair a corrupted .xce archive using its Reed-Solomon recovery record
+    Repair {
+        /// Damaged archive path (.xce)
+        archive: PathBuf,
+        /// Output repaired archive path (.xce)
+        #[arg(short, long)]
+        output: PathBuf,
+    },
+}
+
+pub(crate) fn fmt_bytes(b: u64) -> String {
+    const UNITS: [&str; 5] = ["B", "KB", "MB", "GB", "TB"];
+    let mut val = b as f64;
+    let mut idx = 0usize;
+    while val >= 1000.0 && idx < UNITS.len() - 1 {
+        val /= 1000.0;
+        idx += 1;
+    }
+    if idx == 0 {
+        format!("{b} B")
+    } else {
+        format!("{val:.2} {}", UNITS[idx])
+    }
+}
+
+fn main() -> Result<()> {
+    let cli = Cli::parse();
+    let Some(command) = cli.command else {
+        return ui::run_interactive_menu();
+    };
+
+    match command {
+        Commands::Pack {
+            inputs,
+            output,
+            mode,
+            bandwidth,
+            threads,
+            no_dedup,
+            recovery,
+            stream,
+        } => {
+            let chosen_mode = mode
+                .or_else(|| bandwidth.map(auto_mode_for_bandwidth))
+                .unwrap_or(Mode::Fast);
+            let n_threads = threads.unwrap_or_else(default_threads);
+            let to_stdout = output.as_os_str() == "-";
+
+            if stream || to_stdout {
+                if recovery > 0 {
+                    anyhow::bail!("--recovery is not supported in stream mode (--stream / -o -)");
+                }
+                if to_stdout {
+                    let stdout = std::io::stdout();
+                    let mut w = BufWriter::new(stdout.lock());
+                    let stats = pack_stream(&inputs, &mut w, chosen_mode, n_threads)?;
+                    let ratio = if stats.raw_bytes == 0 {
+                        100.0
+                    } else {
+                        stats.comp_bytes as f64 / stats.raw_bytes as f64 * 100.0
+                    };
+                    eprintln!(
+                        "Stream packed [{} | {n_threads}T]: {} file(s), {} -> {} ({ratio:.2}%), {:.2} s",
+                        chosen_mode.label(),
+                        stats.files,
+                        fmt_bytes(stats.raw_bytes),
+                        fmt_bytes(stats.comp_bytes),
+                        stats.elapsed_secs
+                    );
+                } else {
+                    let f = std::fs::File::create(&output)?;
+                    let mut w = BufWriter::new(f);
+                    let stats = pack_stream(&inputs, &mut w, chosen_mode, n_threads)?;
+                    let arch = std::fs::metadata(&output)?.len();
+                    let ratio = if stats.raw_bytes == 0 {
+                        100.0
+                    } else {
+                        arch as f64 / stats.raw_bytes as f64 * 100.0
+                    };
+                    println!(
+                        "Stream archive created [{} | {n_threads}T]: {} file(s), {} -> {} ({ratio:.2}%), {:.2} s",
+                        chosen_mode.label(),
+                        stats.files,
+                        fmt_bytes(stats.raw_bytes),
+                        fmt_bytes(arch),
+                        stats.elapsed_secs
+                    );
+                }
+                return Ok(());
+            }
+
+            let stats = pack_paths_with_options(
+                &inputs,
+                &output,
+                chosen_mode,
+                n_threads,
+                !no_dedup,
+                recovery,
+                true,
+            )?;
+            let ratio = if stats.raw_bytes == 0 {
+                100.0
+            } else {
+                stats.archive_bytes as f64 / stats.raw_bytes as f64 * 100.0
+            };
+            let spd = (stats.raw_bytes as f64 / 1e6) / stats.elapsed_secs.max(1e-6);
+            println!(
+                "Packed [{} | {n_threads}T]: {} file(s)",
+                chosen_mode.label(),
+                stats.files
+            );
+            println!(
+                "  Original : {}  ->  Archive: {} ({ratio:.2}%, payload {})",
+                fmt_bytes(stats.raw_bytes),
+                fmt_bytes(stats.archive_bytes),
+                fmt_bytes(stats.comp_bytes)
+            );
+            if stats.dedup_chunks > 0 {
+                println!(
+                    "  Dedup    : {} duplicate chunk(s), saved {}",
+                    stats.dedup_chunks,
+                    fmt_bytes(stats.dedup_saved_bytes)
+                );
+            }
+            if stats.recovery_percent > 0 {
+                println!(
+                    "  Recovery : Reed-Solomon ~{}% attached (REC!)",
+                    stats.recovery_percent
+                );
+            }
+            println!("  Time     : {:.2} s ({spd:.1} MB/s)", stats.elapsed_secs);
+            println!(
+                "  Codecs   : {}",
+                stats
+                    .codec_counts
+                    .iter()
+                    .map(|(k, v)| format!("{k} x{v}"))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            );
+            if output.extension().is_none() {
+                println!("  Tip: use the .{DEFAULT_EXT} file extension.");
+            }
+        }
+        Commands::Unpack {
+            archive,
+            output,
+            stream,
+        } => {
+            let from_stdin = archive.as_os_str() == "-";
+            let use_stream = stream || from_stdin || is_stream_archive(&archive).unwrap_or(false);
+            let (files, bytes, secs) = if use_stream {
+                if from_stdin {
+                    let stdin = std::io::stdin();
+                    let mut r = BufReader::new(stdin.lock());
+                    unpack_stream(&mut r, &output)?
+                } else {
+                    let mut r = BufReader::new(std::fs::File::open(&archive)?);
+                    unpack_stream(&mut r, &output)?
+                }
+            } else {
+                unpack_archive(&archive, &output, true)?
+            };
+            let spd = (bytes as f64 / 1e6) / secs.max(1e-6);
+            println!(
+                "Extracted & BLAKE3-verified {files} file(s) ({}) in {secs:.2} s ({spd:.1} MB/s) -> {}",
+                fmt_bytes(bytes),
+                output.display()
+            );
+        }
+        Commands::List { archive } => {
+            let index = list_archive(&archive)?;
+            println!("Created by: {}", index.created_with);
+            println!(
+                "{:<12} {:>12} {:>12} {:>8}  {}",
+                "CODEC", "ORIGINAL", "STORED", "RATIO", "PATH"
+            );
+            let mut sum_raw = 0u64;
+            let mut sum_comp = 0u64;
+            for e in &index.entries {
+                let comp: u64 = e.chunks.iter().map(|c| c.comp_len).sum();
+                sum_raw += e.orig_size;
+                sum_comp += comp;
+                let r = if e.orig_size == 0 {
+                    100.0
+                } else {
+                    comp as f64 / e.orig_size as f64 * 100.0
+                };
+                let tag = if e.lossy { "LOSSY" } else { &e.codec_summary };
+                println!(
+                    "{:<12} {:>12} {:>12} {:>7.2}%  {}",
+                    tag,
+                    fmt_bytes(e.orig_size),
+                    fmt_bytes(comp),
+                    r,
+                    e.rel_path
+                );
+            }
+            let total_r = if sum_raw == 0 {
+                100.0
+            } else {
+                sum_comp as f64 / sum_raw as f64 * 100.0
+            };
+            println!(
+                "Total: {} file(s) | {} -> {} ({total_r:.2}%)",
+                index.entries.len(),
+                fmt_bytes(sum_raw),
+                fmt_bytes(sum_comp)
+            );
+        }
+        Commands::Verify { archive } => {
+            let (files, bytes, secs) = verify_archive(&archive)?;
+            let spd = (bytes as f64 / 1e6) / secs.max(1e-6);
+            println!(
+                "OK: {files} file(s) ({}) passed full BLAKE3 verification in {secs:.2} s ({spd:.1} MB/s)",
+                fmt_bytes(bytes)
+            );
+        }
+        Commands::Repair { archive, output } => {
+            let (repaired_shards, main_len, files) = repair_and_verify(&archive, &output)?;
+            println!(
+                "Repaired & verified: reconstructed {repaired_shards} corrupted shard(s), body {} ({files} file(s)) -> {}",
+                fmt_bytes(main_len),
+                output.display()
+            );
+        }
+    }
+    Ok(())
+}
