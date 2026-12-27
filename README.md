@@ -7,9 +7,13 @@ A portable, pure-Rust adaptive lossless compressor shipping **both a native desk
 - **`xce`** — Scriptable CLI + interactive terminal menu (when launched with no arguments), with `--stream` stdin/stdout piping and `--bandwidth <MB/s>` auto-tuning.
 
 ## Compression Engines (All 100% Bit-Exact Lossless)
-- **Fast** (`Zstd-3`), **Balanced** (`Zstd-9`), **Extreme** (`Zstd-19`)
-- **Ultra** (parallel `std::thread::scope` race): `Zstd-22 LDM` + `LZMA2-9e` + `x86 BCJ` + **`BCJ2` 4-stream** + **`Precomp` (zlib/gzip)** + **Columnar JSONL**
-- **Max** (parallel `Ultra` + bounded-RAM pure-integer **PAQ8-core 12-model Context Mixing** + **BCJ3** hybrid per-stream `min(CM, LZMA2)`)
+- **Smart Routing** (no wasteful full-ensemble racing): classifies every file (`Jpeg`, `StructuredJsonl`, `Csv`, `RawMediaBmpWav`, `X86Binary`, `HighEntropy`, `General`) and dispatches straight to its optimal pipeline.
+- **Solid Cross-File Compression** (`--solid` / GUI toggle): groups and sorts similar files by `(class, extension, size)` into shared compression blocks with cached block decompression.
+- **Specialized Lossless Media & Data Codecs**:
+  - **JPEG Lossless Recompression** via Microsoft's pure-Rust [`lepton_jpeg`](https://github.com/microsoft/lepton_jpeg_rust) (round-trip verified before storing)
+  - **Columnar JSONL & CSV/TSV** (dictionary + integer delta + exact line-ending/exception bypass)
+  - **Uncompressed WAV (PCM) & BMP (BI_RGB)** channel de-interleave + 1st-order delta
+- **Modes**: **Fast** (`Zstd-3`), **Balanced** (`Zstd-9`), **Extreme** (`Zstd-19`), **Ultra** (`LZMA2-9e` / `BCJ2` / `Precomp`), **Max** (`Ultra` + bounded-RAM pure-integer PAQ8-core 12-model Context Mixing + `BCJ3`)
 - **FastCDC** cross-file deduplication (`256 KiB – 4 MiB` rolling Gear hash)
 - **Reed-Solomon** recovery record (`--recovery 1..50`, `REC!` footer) with `repair` command
 - **BLAKE3** verification on every chunk and every file + Zip Slip path traversal protection
@@ -36,8 +40,8 @@ Outputs:
 # Launch interactive English menu with File Explorer dialogs
 xce
 
-# Pack with parallel Ultra mode and 10% Reed-Solomon recovery record
-xce pack ./my_folder -o backup.xce --mode ultra --recovery 10
+# Pack a project folder with Solid cross-file compression + Ultra mode + 10% recovery
+xce pack ./my_folder -o backup.xce --mode ultra --solid --recovery 10
 
 # Stream pack -> unpack across machines (no temp file)
 xce pack ./my_folder -o - --stream | ssh user@host "xce unpack - -o ./restored --stream"

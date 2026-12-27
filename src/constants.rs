@@ -9,6 +9,7 @@ pub const FORMAT_VERSION: u16 = 1;
 /// Header flags（位元遮罩，向後相容 v1）。
 pub const FLAG_STREAM: u16 = 0x0001;
 pub const FLAG_RECOVERY: u16 = 0x0002;
+pub const FLAG_SOLID: u16 = 0x0004;
 
 /// 串流模式 frame 標籤。
 pub const STREAM_FRAME_FILE_START: u8 = 1;

@@ -26,6 +26,9 @@ pub enum CodecId {
     Cm = 9,
     CmBcj = 10,
     MaxBcj2 = 11,
+    ColumnarCsv = 12,
+    RawMediaDelta = 13,
+    LeptonJpeg = 14,
 }
 
 impl CodecId {
@@ -43,6 +46,9 @@ impl CodecId {
             9 => Ok(CodecId::Cm),
             10 => Ok(CodecId::CmBcj),
             11 => Ok(CodecId::MaxBcj2),
+            12 => Ok(CodecId::ColumnarCsv),
+            13 => Ok(CodecId::RawMediaDelta),
+            14 => Ok(CodecId::LeptonJpeg),
             other => bail!("不支援的 codec_id: {other}"),
         }
     }
@@ -61,6 +67,9 @@ impl CodecId {
             CodecId::Cm => "cm",
             CodecId::CmBcj => "cm+bcj",
             CodecId::MaxBcj2 => "max-bcj2",
+            CodecId::ColumnarCsv => "csv-col",
+            CodecId::RawMediaDelta => "rawmedia",
+            CodecId::LeptonJpeg => "lepton-jpg",
         }
     }
 }
@@ -82,6 +91,9 @@ pub struct FileEntry {
     pub lossy: bool,
     pub codec_summary: String,
     pub chunks: Vec<ChunkRef>,
+    /// Solid 模式下，此檔案第一個 chunk 內的起始 byte 偏移量；舊版封存檔自動預設為 0。
+    #[serde(default)]
+    pub solid_offset: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

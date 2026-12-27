@@ -9,8 +9,8 @@ use clap::{Parser, Subcommand};
 use xce::codec_zstd::{auto_mode_for_bandwidth, default_threads, Mode};
 use xce::constants::{APP_NAME, DEFAULT_EXT};
 use xce::{
-    is_stream_archive, list_archive, pack_paths_with_options, pack_stream, repair_and_verify,
-    unpack_archive, unpack_stream, verify_archive,
+    is_stream_archive, list_archive, pack_paths_ex, pack_stream, repair_and_verify, unpack_archive,
+    unpack_stream, verify_archive,
 };
 
 #[derive(Parser)]
@@ -46,6 +46,9 @@ enum Commands {
         /// Disable FastCDC cross-file deduplication
         #[arg(long, default_value_t = false)]
         no_dedup: bool,
+        /// Enable Solid cross-file compression (sort & merge similar files for smaller size)
+        #[arg(long, default_value_t = false)]
+        solid: bool,
         /// Append pure-Rust Reed-Solomon recovery record % (1-50, default 0)
         #[arg(long, default_value_t = 0)]
         recovery: u8,
@@ -113,6 +116,7 @@ fn main() -> Result<()> {
             bandwidth,
             threads,
             no_dedup,
+            solid,
             recovery,
             stream,
         } => {
@@ -165,12 +169,13 @@ fn main() -> Result<()> {
                 return Ok(());
             }
 
-            let stats = pack_paths_with_options(
+            let stats = pack_paths_ex(
                 &inputs,
                 &output,
                 chosen_mode,
                 n_threads,
                 !no_dedup,
+                solid,
                 recovery,
                 true,
             )?;
@@ -191,6 +196,12 @@ fn main() -> Result<()> {
                 fmt_bytes(stats.archive_bytes),
                 fmt_bytes(stats.comp_bytes)
             );
+            if stats.solid_blocks > 0 {
+                println!(
+                    "  Solid    : merged {} file(s) into {} shared block(s)",
+                    stats.solid_files, stats.solid_blocks
+                );
+            }
             if stats.dedup_chunks > 0 {
                 println!(
                     "  Dedup    : {} duplicate chunk(s), saved {}",

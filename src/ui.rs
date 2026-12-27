@@ -7,7 +7,7 @@ use rfd::FileDialog;
 use xce::codec_zstd::{auto_mode_for_bandwidth, default_threads, Mode};
 use xce::constants::{APP_NAME, DEFAULT_EXT};
 use xce::{
-    is_stream_archive, list_archive, pack_paths_with_options, repair_and_verify, unpack_archive,
+    is_stream_archive, list_archive, pack_paths_ex, repair_and_verify, unpack_archive,
     unpack_stream, verify_archive,
 };
 
@@ -182,18 +182,20 @@ fn action_pack() -> Result<()> {
         _ => Mode::Fast,
     };
 
+    let enable_solid = prompt_yes_no("Enable Solid cross-file compression (smaller for folders)?", false)?;
     let enable_dedup = prompt_yes_no("Enable FastCDC cross-file deduplication?", true)?;
     let rec_s = prompt_default("Reed-Solomon recovery record % (0 to disable, 1-50)", "0")?;
     let recovery: u8 = rec_s.parse::<u8>().unwrap_or(0).min(50);
     let threads = default_threads();
 
     println!("\nPacking...");
-    let stats = pack_paths_with_options(
+    let stats = pack_paths_ex(
         &inputs,
         &out_path,
         chosen_mode,
         threads,
         enable_dedup,
+        enable_solid,
         recovery,
         true,
     )?;
@@ -212,6 +214,12 @@ fn action_pack() -> Result<()> {
         fmt_bytes(stats.comp_bytes),
         out_path.display()
     );
+    if stats.solid_blocks > 0 {
+        println!(
+            "  Solid    : {} file(s) merged into {} shared block(s)",
+            stats.solid_files, stats.solid_blocks
+        );
+    }
     if stats.dedup_chunks > 0 {
         println!(
             "  Dedup    : {} duplicate chunk(s), saved {}",

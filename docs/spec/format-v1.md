@@ -13,7 +13,7 @@
 | :--- | :---: | :--- |
 | `magic` | 4B | 固定 `XCE\x01` |
 | `version` | 2B | `u16 LE`，目前為 `1` |
-| `flags` | 2B | `0x0001 = FLAG_STREAM`, `0x0002 = FLAG_RECOVERY` |
+| `flags` | 2B | `0x0001 = FLAG_STREAM`, `0x0002 = FLAG_RECOVERY`, `0x0004 = FLAG_SOLID` |
 
 ### CodecId 定義
 | ID | 名稱 | 說明 |
@@ -30,6 +30,9 @@
 | `9` | `Cm` | 純 Rust PAQ8 核心級 12 模型 Context Mixing（256-state + StateMap + 雙層 APM + 4 槽 16 MiB Match + 32-bit 算術編碼） |
 | `10` | `CmBcj` | 可逆 x86 `E8/E9` BCJ 濾鏡後接純 Rust PAQ8 核心級 12 模型 Context Mixing |
 | `11` | `MaxBcj2` | `BCJ3` 四軌混合（每軌獨立擇優 `LZMA2-9e` 或 `CM`，保證 ≤ `lzma2+bcj2`） |
+| `12` | `ColumnarCsv` | `CSV1` 純 Rust CSV/TSV 列式＋整數 Delta＋字典＋例外行旁路＋Zstd/LZMA2 |
+| `13` | `RawMediaDelta` | `RMD1` 未壓縮 PCM WAV / BI_RGB BMP 保留檔頭＋通道分離＋一階 Delta＋Zstd/LZMA2 |
+| `14` | `LeptonJpeg` | Microsoft 官方純 Rust `lepton_jpeg` 100% 位元級無損 JPEG 重編碼 |
 
 ## 2. 串流模式 Frame 格式（`flags & 0x0001`）
 不依賴 `seek`，支援 `stdin`/`stdout` 即時管線：

@@ -17,7 +17,7 @@ use xce::codec_zstd::{default_threads, Mode};
 use xce::constants::DEFAULT_EXT;
 use xce::format::ArchiveIndex;
 use xce::{
-    is_stream_archive, list_archive, pack_paths_with_options, repair_and_verify, unpack_archive,
+    is_stream_archive, list_archive, pack_paths_ex, repair_and_verify, unpack_archive,
     unpack_stream, verify_archive,
 };
 
@@ -31,7 +31,6 @@ struct FluentPalette {
     nav_selected: Color32,
     subtle_bg: Color32,
     accent: Color32,
-    accent_hover: Color32,
     accent_text: Color32,
     text_primary: Color32,
     text_secondary: Color32,
@@ -53,7 +52,6 @@ impl FluentPalette {
             nav_selected: Color32::from_rgb(45, 45, 45),   // #2D2D2D
             subtle_bg: Color32::from_rgb(36, 36, 36),      // #242424
             accent: Color32::from_rgb(96, 205, 255),       // #60CDFF (Win11 Dark Accent)
-            accent_hover: Color32::from_rgb(130, 218, 255),
             accent_text: Color32::from_rgb(0, 0, 0),
             text_primary: Color32::from_rgb(255, 255, 255),
             text_secondary: Color32::from_rgb(176, 176, 176),
@@ -75,7 +73,6 @@ impl FluentPalette {
             nav_selected: Color32::from_rgb(234, 234, 234),// #EAEAEA
             subtle_bg: Color32::from_rgb(246, 246, 246),
             accent: Color32::from_rgb(0, 103, 192),        // #0067C0 (Win11 Light Accent)
-            accent_hover: Color32::from_rgb(25, 117, 197),
             accent_text: Color32::from_rgb(255, 255, 255),
             text_primary: Color32::from_rgb(27, 27, 27),
             text_secondary: Color32::from_rgb(95, 95, 95),
@@ -309,6 +306,8 @@ struct PackResultView {
     comp_bytes: u64,
     dedup_chunks: usize,
     dedup_saved: u64,
+    solid_blocks: usize,
+    solid_files: usize,
     recovery_pct: u8,
     elapsed: f64,
     mode_label: String,
@@ -322,6 +321,7 @@ struct XceGuiApp {
     pack_output: Option<PathBuf>,
     pack_mode: Mode,
     pack_dedup: bool,
+    pack_solid: bool,
     pack_recovery: u8,
     pack_result: Option<PackResultView>,
     unpack_archive: Option<PathBuf>,
@@ -346,6 +346,7 @@ impl Default for XceGuiApp {
             pack_output: None,
             pack_mode: Mode::Ultra,
             pack_dedup: true,
+            pack_solid: true,
             pack_recovery: 0,
             pack_result: None,
             unpack_archive: None,
@@ -556,6 +557,7 @@ impl XceGuiApp {
         let inputs = self.pack_inputs.clone();
         let mode = self.pack_mode;
         let dedup = self.pack_dedup;
+        let solid = self.pack_solid;
         let recovery = self.pack_recovery;
         let threads = default_threads();
         let (tx, rx) = mpsc::channel();
@@ -566,7 +568,7 @@ impl XceGuiApp {
         self.rx = Some(rx);
 
         thread::spawn(move || {
-            let res = pack_paths_with_options(&inputs, &out_path, mode, threads, dedup, recovery, false)
+            let res = pack_paths_ex(&inputs, &out_path, mode, threads, dedup, solid, recovery, false)
                 .map(|stats| PackResultView {
                     out_path,
                     files: stats.files,
@@ -575,6 +577,8 @@ impl XceGuiApp {
                     comp_bytes: stats.comp_bytes,
                     dedup_chunks: stats.dedup_chunks,
                     dedup_saved: stats.dedup_saved_bytes,
+                    solid_blocks: stats.solid_blocks,
+                    solid_files: stats.solid_files,
                     recovery_pct: stats.recovery_percent,
                     elapsed: stats.elapsed_secs,
                     mode_label: mode.label().to_string(),
@@ -808,16 +812,29 @@ impl XceGuiApp {
         });
         ui.add_space(6.0);
 
-        // Card 4: Dedup toggle
+        // Card 4: Solid & Dedup toggles
         win11_card(p).show(ui, |ui| {
             ui.set_width(ui.available_width());
+            let busy = self.is_busy();
+            ui.horizontal(|ui| {
+                ui.vertical(|ui| {
+                    ui.label(RichText::new("Solid cross-file compression").size(14.0).color(p.text_primary));
+                    ui.label(RichText::new("Group and sort similar files into shared compression blocks.").size(12.0).color(p.text_secondary));
+                });
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.label(RichText::new(if self.pack_solid { "On" } else { "Off" }).size(12.5).color(p.text_secondary));
+                    fluent_toggle(ui, p, &mut self.pack_solid, !busy);
+                });
+            });
+            ui.add_space(10.0);
+            ui.separator();
+            ui.add_space(8.0);
             ui.horizontal(|ui| {
                 ui.vertical(|ui| {
                     ui.label(RichText::new("FastCDC deduplication").size(14.0).color(p.text_primary));
                     ui.label(RichText::new("Store identical content chunks only once across files.").size(12.0).color(p.text_secondary));
                 });
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    let busy = self.is_busy();
                     ui.label(RichText::new(if self.pack_dedup { "On" } else { "Off" }).size(12.5).color(p.text_secondary));
                     fluent_toggle(ui, p, &mut self.pack_dedup, !busy);
                 });
@@ -865,18 +882,31 @@ impl XceGuiApp {
                     res.archive_bytes as f64 / res.raw_bytes as f64 * 100.0
                 };
                 ui.label(RichText::new(format!(
-                    "{}  ->  {} ({ratio:.2}%, payload {})  |  {:.2} s  |  {}",
+                    "[{}] {}  ->  {} ({ratio:.2}%, payload {})  |  {:.2} s  |  {}",
+                    res.mode_label,
                     fmt_bytes(res.raw_bytes),
                     fmt_bytes(res.archive_bytes),
                     fmt_bytes(res.comp_bytes),
                     res.elapsed,
                     res.codecs
                 )).size(13.0).color(p.text_primary));
+                if res.solid_blocks > 0 {
+                    ui.label(RichText::new(format!(
+                        "Solid merged {} file(s) into {} shared block(s)",
+                        res.solid_files, res.solid_blocks
+                    )).size(12.0).color(p.text_secondary));
+                }
                 if res.dedup_chunks > 0 {
                     ui.label(RichText::new(format!(
                         "Saved {} from {} duplicate chunk(s)",
                         fmt_bytes(res.dedup_saved),
                         res.dedup_chunks
+                    )).size(12.0).color(p.text_secondary));
+                }
+                if res.recovery_pct > 0 {
+                    ui.label(RichText::new(format!(
+                        "Reed-Solomon ~{}% recovery record attached (REC!)",
+                        res.recovery_pct
                     )).size(12.0).color(p.text_secondary));
                 }
             });

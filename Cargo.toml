@@ -1,6 +1,6 @@
 [package]
 name = "xce"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 description = "Adaptive lossless-first extreme compressor (CLI + GUI, pure Rust core)"
 
@@ -20,6 +20,8 @@ eframe = { version = "0.38", default-features = false, features = ["default_font
 # Pure-Rust deflate/zlib/gzip backend for lossless precomp stream unpacking
 flate2 = "1"
 indicatif = "0.17"
+# Microsoft Rust port of Dropbox Lepton lossless JPEG compressor (zero C deps; pinned for rustc 1.89+)
+lepton_jpeg = "=0.5.8"
 # Pure-Rust LZMA2 encoder/decoder for Ultra archival mode (zero C deps)
 lzma-rust2 = { version = "0.27", default-features = false, features = ["std", "encoder", "optimization"] }
 reed-solomon-erasure = "6"

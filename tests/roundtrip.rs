@@ -5,12 +5,15 @@ use std::path::PathBuf;
 use xce::codec_bcj;
 use xce::codec_bcj2;
 use xce::codec_cm;
+use xce::codec_csv;
+use xce::codec_jpeg;
 use xce::codec_jsonl;
 use xce::codec_precomp;
+use xce::codec_rawmedia;
 use xce::codec_zstd::Mode;
 use xce::{
-    list_archive, pack_paths, pack_paths_with_options, pack_stream, repair_and_verify,
-    unpack_archive, unpack_stream, verify_archive,
+    list_archive, pack_paths, pack_paths_ex, pack_paths_with_options, pack_stream,
+    repair_and_verify, unpack_archive, unpack_stream, verify_archive,
 };
 
 fn make_temp_dir(name: &str) -> PathBuf {
@@ -417,4 +420,147 @@ fn bcj3_max_hybrid_bit_exact() {
     let dec = codec_bcj2::decode_hybrid(&enc, data.len()).unwrap();
     assert_eq!(dec, data, "BCJ3 逐軌混合必須 100% bit-exact 還原");
     assert!(enc.len() < data.len());
+}
+
+#[test]
+fn solid_cross_file_compression_and_tamper_check() {
+    let root = make_temp_dir("solid");
+    let src = root.join("proj");
+    fs::create_dir_all(&src).unwrap();
+
+    // 建立 20 個內容高度相似但略有不同的小檔案（非 Solid 無法跨檔共享字典）
+    let shared = "fn process_record(id: u64, payload: &str) -> Result<usize, String> { /* shared core logic */ Ok(payload.len()) }\n".repeat(40);
+    for i in 0..20 {
+        let content = format!("// module {i}\n{shared}// tail {i}\n");
+        fs::write(src.join(format!("mod_{i:02}.rs")), content).unwrap();
+    }
+
+    let arch_normal = root.join("normal.xce");
+    let arch_solid = root.join("solid.xce");
+    let st_norm = pack_paths_ex(&[src.clone()], &arch_normal, Mode::Fast, 2, true, false, 0, false).unwrap();
+    let st_solid = pack_paths_ex(&[src.clone()], &arch_solid, Mode::Fast, 2, true, true, 0, false).unwrap();
+
+    assert_eq!(st_solid.solid_blocks, 1);
+    assert_eq!(st_solid.solid_files, 20);
+    assert!(
+        st_solid.archive_bytes < st_norm.archive_bytes,
+        "Solid 跨檔壓縮應小於非 Solid（solid={}, normal={}）",
+        st_solid.archive_bytes,
+        st_norm.archive_bytes
+    );
+
+    let (vf, vb, _) = verify_archive(&arch_solid).unwrap();
+    assert_eq!(vf, 20);
+    assert_eq!(vb, st_solid.raw_bytes);
+
+    let out = root.join("out");
+    unpack_archive(&arch_solid, &out, false).unwrap();
+    for i in 0..20 {
+        let expected = fs::read(src.join(format!("mod_{i:02}.rs"))).unwrap();
+        let actual = fs::read(out.join(format!("proj/mod_{i:02}.rs"))).unwrap();
+        assert_eq!(actual, expected);
+    }
+
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn csv_columnar_bit_exact_with_quotes_and_crlf() {
+    let mut raw = b"ts,service,level,code,latency,msg\r\n".to_vec();
+    for i in 0..300i64 {
+        let ts = 1_766_800_000i64 + i * 15;
+        let svc = ["auth", "billing", "search"][(i as usize) % 3];
+        if i == 42 {
+            // 含引號跳脫與逗號的例外行，必須原樣保留
+            raw.extend_from_slice(b"1766800630,auth,WARN,400,120,\"quoted, message here\"\r\n");
+        } else {
+            raw.extend_from_slice(
+                format!("{ts},{svc},INFO,200,{},request ok\n", (i * 7) % 250).as_bytes(),
+            );
+        }
+    }
+
+    let enc = codec_csv::try_encode(&raw, false, 3, 2)
+        .unwrap()
+        .expect("應辨識並啟用 CSV 列式編碼");
+    let dec = codec_csv::decode(&enc, raw.len()).unwrap();
+    assert_eq!(dec, raw, "CSV 列式必須 100% bit-exact 還原");
+    assert!(enc.len() < raw.len() / 3, "CSV 壓縮率應遠優於 33%");
+}
+
+#[test]
+fn rawmedia_wav_and_bmp_delta_bit_exact() {
+    // 1. 合成 16-bit stereo PCM WAV（44-byte RIFF header + 平滑鋸齒波）
+    let samples = 4000usize;
+    let data_bytes = samples * 4;
+    let mut wav = Vec::with_capacity(44 + data_bytes);
+    wav.extend_from_slice(b"RIFF");
+    wav.extend_from_slice(&((36 + data_bytes) as u32).to_le_bytes());
+    wav.extend_from_slice(b"WAVEfmt ");
+    wav.extend_from_slice(&16u32.to_le_bytes());
+    wav.extend_from_slice(&1u16.to_le_bytes()); // PCM
+    wav.extend_from_slice(&2u16.to_le_bytes()); // Stereo
+    wav.extend_from_slice(&44100u32.to_le_bytes());
+    wav.extend_from_slice(&(44100u32 * 4).to_le_bytes());
+    wav.extend_from_slice(&4u16.to_le_bytes()); // block_align
+    wav.extend_from_slice(&16u16.to_le_bytes()); // bits per sample
+    wav.extend_from_slice(b"data");
+    wav.extend_from_slice(&(data_bytes as u32).to_le_bytes());
+    for i in 0..samples {
+        let l = ((i as i32 * 13) % 10000 - 5000) as i16;
+        let r = ((i as i32 * 17) % 10000 - 5000) as i16;
+        wav.extend_from_slice(&l.to_le_bytes());
+        wav.extend_from_slice(&r.to_le_bytes());
+    }
+    let enc_w = codec_rawmedia::try_encode(&wav, false, 3, 2)
+        .unwrap()
+        .expect("應辨識 PCM WAV");
+    let dec_w = codec_rawmedia::decode(&enc_w, wav.len()).unwrap();
+    assert_eq!(dec_w, wav, "PCM WAV 還原必須 100% bit-exact");
+    assert!(enc_w.len() < wav.len() / 2);
+
+    // 2. 合成 24-bit BI_RGB BMP（54-byte header + 平滑漸層像素）
+    let w = 64u32;
+    let h = 64u32;
+    let px_bytes = (w * h * 3) as usize;
+    let mut bmp = Vec::with_capacity(54 + px_bytes);
+    bmp.extend_from_slice(b"BM");
+    bmp.extend_from_slice(&((54 + px_bytes) as u32).to_le_bytes());
+    bmp.extend_from_slice(&0u32.to_le_bytes());
+    bmp.extend_from_slice(&54u32.to_le_bytes()); // pixel offset
+    bmp.extend_from_slice(&40u32.to_le_bytes()); // DIB size
+    bmp.extend_from_slice(&w.to_le_bytes());
+    bmp.extend_from_slice(&h.to_le_bytes());
+    bmp.extend_from_slice(&1u16.to_le_bytes()); // planes
+    bmp.extend_from_slice(&24u16.to_le_bytes()); // bpp
+    bmp.extend_from_slice(&0u32.to_le_bytes()); // BI_RGB
+    bmp.extend_from_slice(&(px_bytes as u32).to_le_bytes());
+    bmp.extend_from_slice(&[0u8; 16]);
+    for y in 0..h {
+        for x in 0..w {
+            bmp.push((x * 4) as u8);
+            bmp.push((y * 4) as u8);
+            bmp.push(((x + y) * 2) as u8);
+        }
+    }
+    let enc_b = codec_rawmedia::try_encode(&bmp, false, 3, 2)
+        .unwrap()
+        .expect("應辨識 BI_RGB BMP");
+    let dec_b = codec_rawmedia::decode(&enc_b, bmp.len()).unwrap();
+    assert_eq!(dec_b, bmp, "BMP 還原必須 100% bit-exact");
+    assert!(enc_b.len() < bmp.len() / 2);
+}
+
+#[test]
+fn lepton_jpeg_lossless_recompression_roundtrip() {
+    let jpeg = include_bytes!("fixtures/sample.jpg");
+    let packed = codec_jpeg::try_encode(jpeg).expect("Lepton 應能無損縮小真實 JPEG 樣本");
+    assert!(
+        packed.len() < jpeg.len(),
+        "Lepton 輸出應小於原始 JPEG（lepton={}, orig={}）",
+        packed.len(),
+        jpeg.len()
+    );
+    let restored = codec_jpeg::decode(&packed, jpeg.len()).unwrap();
+    assert_eq!(restored.as_slice(), jpeg.as_slice(), "Lepton JPEG 必須 100% 位元級一致還原");
 }
