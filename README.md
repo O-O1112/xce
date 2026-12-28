@@ -1,5 +1,7 @@
 # XCE — eXtreme Compression Engine
 
+[繁體中文說明](README.zh-TW.md)
+
 A portable, pure-Rust adaptive lossless compressor shipping **both a native desktop GUI (`xce-gui`) and a fast CLI (`xce`)**.
 
 ## Downloads & Editions

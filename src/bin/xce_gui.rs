@@ -16,6 +16,7 @@ use rfd::FileDialog;
 use xce::codec_zstd::{default_threads, Mode};
 use xce::constants::DEFAULT_EXT;
 use xce::format::ArchiveIndex;
+use xce::i18n::Lang;
 use xce::{
     assoc, is_stream_archive, list_archive, pack_paths_budgeted, repair_and_verify, unpack_archive,
     unpack_stream, verify_archive,
@@ -317,6 +318,7 @@ struct PackResultView {
 
 struct XceGuiApp {
     tab: Tab,
+    lang: Lang,
     dark_mode: bool,
     pack_inputs: Vec<PathBuf>,
     pack_output: Option<PathBuf>,
@@ -346,6 +348,7 @@ impl Default for XceGuiApp {
     fn default() -> Self {
         Self {
             tab: Tab::Pack,
+            lang: Lang::load(),
             dark_mode: true,
             pack_inputs: Vec::new(),
             pack_output: None,
@@ -437,14 +440,20 @@ impl XceGuiApp {
                         } else {
                             res.archive_bytes as f64 / res.raw_bytes as f64 * 100.0
                         };
-                        self.banner = Some((
-                            true,
+                        let banner_msg = if self.lang == Lang::ZhTw {
+                            format!(
+                                "已壓縮 {} 個檔案 -> {}（壓縮率 {ratio:.2}%）",
+                                res.files,
+                                fmt_bytes(res.archive_bytes)
+                            )
+                        } else {
                             format!(
                                 "Packed {} file(s) -> {} ({ratio:.2}%)",
                                 res.files,
                                 fmt_bytes(res.archive_bytes)
-                            ),
-                        ));
+                            )
+                        };
+                        self.banner = Some((true, banner_msg));
                         self.pack_result = Some(res);
                     }
                     WorkerEvent::PackDone(Err(e))
@@ -571,8 +580,13 @@ impl XceGuiApp {
         let recovery = self.pack_recovery;
         let time_budget = self.pack_time_budget;
         let threads = default_threads();
+        let lang = self.lang;
         let (tx, rx) = mpsc::channel();
-        self.busy_label = Some(format!("Compressing with {} ({threads} threads)", mode.label()));
+        self.busy_label = Some(if lang == Lang::ZhTw {
+            format!("正在以 {} 模式壓縮（{threads} 執行緒）", mode.label())
+        } else {
+            format!("Compressing with {} ({threads} threads)", mode.label())
+        });
         self.busy_started = Some(Instant::now());
         self.pack_result = None;
         self.banner = None;
@@ -613,8 +627,12 @@ impl XceGuiApp {
             return;
         };
         self.last_reveal_path = Some(out_dir.clone());
+        let lang = self.lang;
         let (tx, rx) = mpsc::channel();
-        self.busy_label = Some("Extracting and verifying BLAKE3 checksums".to_string());
+        self.busy_label = Some(
+            lang.t("正在解壓縮並驗證 BLAKE3 校驗碼", "Extracting and verifying BLAKE3 checksums")
+                .to_string(),
+        );
         self.busy_started = Some(Instant::now());
         self.banner = None;
         self.rx = Some(rx);
@@ -628,10 +646,17 @@ impl XceGuiApp {
                     unpack_archive(&archive, &out_dir, false)?
                 };
                 let spd = (bytes as f64 / 1e6) / secs.max(1e-6);
-                Ok(format!(
-                    "Extracted {files} file(s) ({}) in {secs:.2} s ({spd:.1} MB/s) - BLAKE3 verified",
-                    fmt_bytes(bytes)
-                ))
+                if lang == Lang::ZhTw {
+                    Ok(format!(
+                        "已解壓 {files} 個檔案（{}），耗時 {secs:.2} 秒（{spd:.1} MB/s）- BLAKE3 驗證通過",
+                        fmt_bytes(bytes)
+                    ))
+                } else {
+                    Ok(format!(
+                        "Extracted {files} file(s) ({}) in {secs:.2} s ({spd:.1} MB/s) - BLAKE3 verified",
+                        fmt_bytes(bytes)
+                    ))
+                }
             })()
             .map_err(|e| format!("{e:#}"));
             let _ = tx.send(WorkerEvent::UnpackDone(res));
@@ -642,8 +667,12 @@ impl XceGuiApp {
         let Some(archive) = self.inspect_archive.clone() else {
             return;
         };
+        let lang = self.lang;
         let (tx, rx) = mpsc::channel();
-        self.busy_label = Some("Verifying BLAKE3 checksums".to_string());
+        self.busy_label = Some(
+            lang.t("正在驗證 BLAKE3 完整性校驗碼", "Verifying BLAKE3 checksums")
+                .to_string(),
+        );
         self.busy_started = Some(Instant::now());
         self.banner = None;
         self.rx = Some(rx);
@@ -652,10 +681,17 @@ impl XceGuiApp {
             let res = verify_archive(&archive)
                 .map(|(files, bytes, secs)| {
                     let spd = (bytes as f64 / 1e6) / secs.max(1e-6);
-                    format!(
-                        "Integrity OK: {files} file(s) ({}) verified in {secs:.2} s ({spd:.1} MB/s)",
-                        fmt_bytes(bytes)
-                    )
+                    if lang == Lang::ZhTw {
+                        format!(
+                            "完整性驗證通過：{files} 個檔案（{}），耗時 {secs:.2} 秒（{spd:.1} MB/s）",
+                            fmt_bytes(bytes)
+                        )
+                    } else {
+                        format!(
+                            "Integrity OK: {files} file(s) ({}) verified in {secs:.2} s ({spd:.1} MB/s)",
+                            fmt_bytes(bytes)
+                        )
+                    }
                 })
                 .map_err(|e| format!("{e:#}"));
             let _ = tx.send(WorkerEvent::VerifyDone(res));
@@ -670,8 +706,15 @@ impl XceGuiApp {
             return;
         };
         self.last_reveal_path = Some(repaired.clone());
+        let lang = self.lang;
         let (tx, rx) = mpsc::channel();
-        self.busy_label = Some("Reconstructing damaged shards via Reed-Solomon".to_string());
+        self.busy_label = Some(
+            lang.t(
+                "正在透過 Reed-Solomon 恢復記錄重建損壞區塊",
+                "Reconstructing damaged shards via Reed-Solomon",
+            )
+            .to_string(),
+        );
         self.busy_started = Some(Instant::now());
         self.banner = None;
         self.rx = Some(rx);
@@ -679,10 +722,17 @@ impl XceGuiApp {
         thread::spawn(move || {
             let res = repair_and_verify(&damaged, &repaired)
                 .map(|(shards, main_len, files)| {
-                    format!(
-                        "Repaired {shards} shard(s) and verified {files} file(s) ({})",
-                        fmt_bytes(main_len)
-                    )
+                    if lang == Lang::ZhTw {
+                        format!(
+                            "已修復 {shards} 個分片並通過 {files} 個檔案完整性驗證（{}）",
+                            fmt_bytes(main_len)
+                        )
+                    } else {
+                        format!(
+                            "Repaired {shards} shard(s) and verified {files} file(s) ({})",
+                            fmt_bytes(main_len)
+                        )
+                    }
                 })
                 .map_err(|e| format!("{e:#}"));
             let _ = tx.send(WorkerEvent::RepairDone(res));
@@ -690,8 +740,9 @@ impl XceGuiApp {
     }
 
     fn draw_pack_page(&mut self, ui: &mut egui::Ui, p: FluentPalette) {
-        ui.label(RichText::new("Pack files").font(FontId::proportional(24.0)).color(p.text_primary));
-        ui.label(RichText::new("Create a lossless .xce archive with adaptive multi-engine compression.").size(13.0).color(p.text_secondary));
+        let l = self.lang;
+        ui.label(RichText::new(l.t("壓縮檔案", "Pack files")).font(FontId::proportional(24.0)).color(p.text_primary));
+        ui.label(RichText::new(l.t("建立無損 .xce 封存檔，自動為每種檔案分派最強壓縮引擎。", "Create a lossless .xce archive with adaptive multi-engine compression.")).size(13.0).color(p.text_secondary));
         ui.add_space(12.0);
 
         // Card 1: Sources
@@ -699,9 +750,11 @@ impl XceGuiApp {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
                 ui.vertical(|ui| {
-                    ui.label(RichText::new("Files & folders").size(14.0).color(p.text_primary));
+                    ui.label(RichText::new(l.t("檔案與資料夾", "Files & folders")).size(14.0).color(p.text_primary));
                     let sub = if self.pack_inputs.is_empty() {
-                        "Drag and drop items into this window, or browse.".to_string()
+                        l.t("可直接拖拉檔案或資料夾進視窗，或點右側按鈕瀏覽。", "Drag and drop items into this window, or browse.").to_string()
+                    } else if l == Lang::ZhTw {
+                        format!("已選擇 {} 個項目", self.pack_inputs.len())
                     } else {
                         format!("{} item(s) selected", self.pack_inputs.len())
                     };
@@ -709,22 +762,22 @@ impl XceGuiApp {
                 });
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if !self.pack_inputs.is_empty()
-                        && secondary_button(ui, p, !self.is_busy(), "Clear")
+                        && secondary_button(ui, p, !self.is_busy(), l.t("清除", "Clear"))
                     {
                         self.pack_inputs.clear();
                         self.pack_output = None;
                         self.pack_result = None;
                     }
-                    if secondary_button(ui, p, !self.is_busy(), "Add folder") {
-                        if let Some(dir) = FileDialog::new().set_title("XCE - Select Folder").pick_folder() {
+                    if secondary_button(ui, p, !self.is_busy(), l.t("新增資料夾", "Add folder")) {
+                        if let Some(dir) = FileDialog::new().set_title(l.t("XCE - 選擇要壓縮的資料夾", "XCE - Select Folder")).pick_folder() {
                             if !self.pack_inputs.contains(&dir) {
                                 self.pack_inputs.push(dir);
                             }
                             self.suggest_pack_output();
                         }
                     }
-                    if secondary_button(ui, p, !self.is_busy(), "Add files") {
-                        if let Some(files) = FileDialog::new().set_title("XCE - Select File(s)").pick_files() {
+                    if secondary_button(ui, p, !self.is_busy(), l.t("新增檔案", "Add files")) {
+                        if let Some(files) = FileDialog::new().set_title(l.t("XCE - 選擇要壓縮的檔案", "XCE - Select File(s)")).pick_files() {
                             for f in files {
                                 if !self.pack_inputs.contains(&f) {
                                     self.pack_inputs.push(f);
@@ -759,16 +812,16 @@ impl XceGuiApp {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
                 ui.vertical(|ui| {
-                    ui.label(RichText::new("Output archive").size(14.0).color(p.text_primary));
+                    ui.label(RichText::new(l.t("輸出封存檔", "Output archive")).size(14.0).color(p.text_primary));
                     let path_txt = self
                         .pack_output
                         .as_ref()
                         .map(|x| x.display().to_string())
-                        .unwrap_or_else(|| "Not chosen yet".to_string());
+                        .unwrap_or_else(|| l.t("尚未選擇", "Not chosen yet").to_string());
                     ui.label(RichText::new(path_txt).size(12.0).color(p.text_secondary));
                 });
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if secondary_button(ui, p, !self.is_busy(), "Save as...") {
+                    if secondary_button(ui, p, !self.is_busy(), l.t("另存新檔...", "Save as...")) {
                         let def_name = self
                             .pack_output
                             .as_ref()
@@ -776,7 +829,7 @@ impl XceGuiApp {
                             .map(|s| s.to_string_lossy().to_string())
                             .unwrap_or_else(|| format!("archive.{DEFAULT_EXT}"));
                         if let Some(mut out) = FileDialog::new()
-                            .set_title("XCE - Save Archive As")
+                            .set_title(l.t("XCE - 選擇封存檔儲存位置", "XCE - Save Archive As"))
                             .set_file_name(&def_name)
                             .add_filter("XCE Archive", &[DEFAULT_EXT])
                             .save_file()
@@ -795,26 +848,26 @@ impl XceGuiApp {
         // Card 3: Compression strength
         win11_card(p).show(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.label(RichText::new("Compression strength").size(14.0).color(p.text_primary));
-            ui.label(RichText::new("Weaker modes are faster; stronger modes race more lossless engines.").size(12.0).color(p.text_secondary));
+            ui.label(RichText::new(l.t("壓縮強度", "Compression strength")).size(14.0).color(p.text_primary));
+            ui.label(RichText::new(l.t("越左越快、越右體積越小（Ultra 支援多區塊並行，Max 自動迭代到極限點停止）。", "Weaker modes are faster; Ultra runs multi-chunk parallel LZMA2/BCJ2; Max iterates until convergence.")).size(12.0).color(p.text_secondary));
             ui.add_space(8.0);
             ui.horizontal(|ui| {
-                for (m, title) in [
-                    (Mode::Fast, "Fast"),
-                    (Mode::Balanced, "Balanced"),
-                    (Mode::Extreme, "Extreme"),
-                    (Mode::Ultra, "Ultra"),
-                    (Mode::Max, "Max"),
+                for (m, zh, en) in [
+                    (Mode::Fast, "極速 Fast", "Fast"),
+                    (Mode::Balanced, "平衡 Balanced", "Balanced"),
+                    (Mode::Extreme, "極限 Extreme", "Extreme"),
+                    (Mode::Ultra, "超極限 Ultra", "Ultra"),
+                    (Mode::Max, "終極 Max", "Max"),
                 ] {
                     let sel = self.pack_mode == m;
                     let fill = if sel { p.accent } else { p.subtle_bg };
                     let fg = if sel { p.accent_text } else { p.text_primary };
                     let stroke = if sel { Stroke::NONE } else { Stroke::new(1.0, p.card_stroke) };
-                    let btn = egui::Button::new(RichText::new(title).size(13.0).color(fg))
+                    let btn = egui::Button::new(RichText::new(l.t(zh, en)).size(13.0).color(fg))
                         .fill(fill)
                         .stroke(stroke)
                         .corner_radius(CornerRadius::same(5))
-                        .min_size(Vec2::new(82.0, 30.0));
+                        .min_size(Vec2::new(92.0, 30.0));
                     if ui.add_enabled(!self.is_busy(), btn).clicked() {
                         self.pack_mode = m;
                     }
@@ -824,7 +877,7 @@ impl XceGuiApp {
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
                     ui.label(
-                        RichText::new("Max time budget (0 = auto-stop at limit):")
+                        RichText::new(l.t("時間預算（0 秒 = 自動壓到極限點停止）：", "Max time budget (0 = auto-stop at limit):"))
                             .size(12.5)
                             .color(p.text_secondary),
                     );
@@ -843,11 +896,12 @@ impl XceGuiApp {
             let busy = self.is_busy();
             ui.horizontal(|ui| {
                 ui.vertical(|ui| {
-                    ui.label(RichText::new("Solid cross-file compression").size(14.0).color(p.text_primary));
-                    ui.label(RichText::new("Group and sort similar files into shared compression blocks.").size(12.0).color(p.text_secondary));
+                    ui.label(RichText::new(l.t("Solid 跨檔合併壓縮", "Solid cross-file compression")).size(14.0).color(p.text_primary));
+                    ui.label(RichText::new(l.t("依類型與副檔名排序合併小檔共用字典，專案資料夾更省空間。", "Group and sort similar files into shared compression blocks.")).size(12.0).color(p.text_secondary));
                 });
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    ui.label(RichText::new(if self.pack_solid { "On" } else { "Off" }).size(12.5).color(p.text_secondary));
+                    let st = if self.pack_solid { l.t("開", "On") } else { l.t("關", "Off") };
+                    ui.label(RichText::new(st).size(12.5).color(p.text_secondary));
                     fluent_toggle(ui, p, &mut self.pack_solid, !busy);
                 });
             });
@@ -856,11 +910,12 @@ impl XceGuiApp {
             ui.add_space(8.0);
             ui.horizontal(|ui| {
                 ui.vertical(|ui| {
-                    ui.label(RichText::new("FastCDC deduplication").size(14.0).color(p.text_primary));
-                    ui.label(RichText::new("Store identical content chunks only once across files.").size(12.0).color(p.text_secondary));
+                    ui.label(RichText::new(l.t("FastCDC 內容去重", "FastCDC deduplication")).size(14.0).color(p.text_primary));
+                    ui.label(RichText::new(l.t("跨檔案偵測完全相同的資料區塊，重複內容只存一次。", "Store identical content chunks only once across files.")).size(12.0).color(p.text_secondary));
                 });
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    ui.label(RichText::new(if self.pack_dedup { "On" } else { "Off" }).size(12.5).color(p.text_secondary));
+                    let st = if self.pack_dedup { l.t("開", "On") } else { l.t("關", "Off") };
+                    ui.label(RichText::new(st).size(12.5).color(p.text_secondary));
                     fluent_toggle(ui, p, &mut self.pack_dedup, !busy);
                 });
             });
@@ -872,8 +927,8 @@ impl XceGuiApp {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
                 ui.vertical(|ui| {
-                    ui.label(RichText::new("Reed-Solomon recovery record").size(14.0).color(p.text_primary));
-                    ui.label(RichText::new("Adds parity data to repair corrupted bytes later (0% = off).").size(12.0).color(p.text_secondary));
+                    ui.label(RichText::new(l.t("Reed-Solomon 防壞檔恢復記錄", "Reed-Solomon recovery record")).size(14.0).color(p.text_primary));
+                    ui.label(RichText::new(l.t("於檔尾附掛修復校驗資料，未來損壞可用修復頁救回（0% = 關閉）。", "Adds parity data to repair corrupted bytes later (0% = off).")).size(12.0).color(p.text_secondary));
                 });
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     ui.add_enabled(
@@ -887,11 +942,11 @@ impl XceGuiApp {
         ui.add_space(12.0);
         ui.horizontal(|ui| {
             let can_run = !self.is_busy() && !self.pack_inputs.is_empty() && self.pack_output.is_some();
-            if accent_button(ui, p, can_run, "Compress", 132.0) {
+            if accent_button(ui, p, can_run, l.t("開始壓縮", "Compress"), 132.0) {
                 self.start_pack();
             }
             if let Some(res) = &self.pack_result {
-                if secondary_button(ui, p, true, "Show in Explorer") {
+                if secondary_button(ui, p, true, l.t("在檔案總管中顯示", "Show in Explorer")) {
                     open_in_file_manager(&res.out_path);
                 }
             }
@@ -906,59 +961,78 @@ impl XceGuiApp {
                 } else {
                     res.archive_bytes as f64 / res.raw_bytes as f64 * 100.0
                 };
-                ui.label(RichText::new(format!(
-                    "[{}] {}  ->  {} ({ratio:.2}%, payload {})  |  {:.2} s  |  {}",
-                    res.mode_label,
-                    fmt_bytes(res.raw_bytes),
-                    fmt_bytes(res.archive_bytes),
-                    fmt_bytes(res.comp_bytes),
-                    res.elapsed,
-                    res.codecs
-                )).size(13.0).color(p.text_primary));
+                let summary = if l == Lang::ZhTw {
+                    format!(
+                        "[{}] {}  ->  {}（壓縮率 {ratio:.2}%，資料 {}）  |  {:.2} 秒  |  {}",
+                        res.mode_label,
+                        fmt_bytes(res.raw_bytes),
+                        fmt_bytes(res.archive_bytes),
+                        fmt_bytes(res.comp_bytes),
+                        res.elapsed,
+                        res.codecs
+                    )
+                } else {
+                    format!(
+                        "[{}] {}  ->  {} ({ratio:.2}%, payload {})  |  {:.2} s  |  {}",
+                        res.mode_label,
+                        fmt_bytes(res.raw_bytes),
+                        fmt_bytes(res.archive_bytes),
+                        fmt_bytes(res.comp_bytes),
+                        res.elapsed,
+                        res.codecs
+                    )
+                };
+                ui.label(RichText::new(summary).size(13.0).color(p.text_primary));
                 if res.solid_blocks > 0 {
-                    ui.label(RichText::new(format!(
-                        "Solid merged {} file(s) into {} shared block(s)",
-                        res.solid_files, res.solid_blocks
-                    )).size(12.0).color(p.text_secondary));
+                    let msg = if l == Lang::ZhTw {
+                        format!("Solid 已將 {} 個檔案合併至 {} 個共用區塊", res.solid_files, res.solid_blocks)
+                    } else {
+                        format!("Solid merged {} file(s) into {} shared block(s)", res.solid_files, res.solid_blocks)
+                    };
+                    ui.label(RichText::new(msg).size(12.0).color(p.text_secondary));
                 }
                 if res.dedup_chunks > 0 {
-                    ui.label(RichText::new(format!(
-                        "Saved {} from {} duplicate chunk(s)",
-                        fmt_bytes(res.dedup_saved),
-                        res.dedup_chunks
-                    )).size(12.0).color(p.text_secondary));
+                    let msg = if l == Lang::ZhTw {
+                        format!("FastCDC 去重命中 {} 個區塊，額外省下 {}", res.dedup_chunks, fmt_bytes(res.dedup_saved))
+                    } else {
+                        format!("Saved {} from {} duplicate chunk(s)", fmt_bytes(res.dedup_saved), res.dedup_chunks)
+                    };
+                    ui.label(RichText::new(msg).size(12.0).color(p.text_secondary));
                 }
                 if res.recovery_pct > 0 {
-                    ui.label(RichText::new(format!(
-                        "Reed-Solomon ~{}% recovery record attached (REC!)",
-                        res.recovery_pct
-                    )).size(12.0).color(p.text_secondary));
+                    let msg = if l == Lang::ZhTw {
+                        format!("已附掛 Reed-Solomon 約 {}% 恢復記錄（REC!）", res.recovery_pct)
+                    } else {
+                        format!("Reed-Solomon ~{}% recovery record attached (REC!)", res.recovery_pct)
+                    };
+                    ui.label(RichText::new(msg).size(12.0).color(p.text_secondary));
                 }
             });
         }
     }
 
     fn draw_unpack_page(&mut self, ui: &mut egui::Ui, p: FluentPalette) {
-        ui.label(RichText::new("Unpack archive").font(FontId::proportional(24.0)).color(p.text_primary));
-        ui.label(RichText::new("Extract .xce files with automatic stream detection and BLAKE3 verification.").size(13.0).color(p.text_secondary));
+        let l = self.lang;
+        ui.label(RichText::new(l.t("解壓縮封存檔", "Unpack archive")).font(FontId::proportional(24.0)).color(p.text_primary));
+        ui.label(RichText::new(l.t("解壓 .xce 封存檔，自動偵測串流格式並全程驗證 BLAKE3 完整性。", "Extract .xce files with automatic stream detection and BLAKE3 verification.")).size(13.0).color(p.text_secondary));
         ui.add_space(12.0);
 
         win11_card(p).show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
                 ui.vertical(|ui| {
-                    ui.label(RichText::new("Archive file").size(14.0).color(p.text_primary));
+                    ui.label(RichText::new(l.t("封存檔", "Archive file")).size(14.0).color(p.text_primary));
                     let txt = self
                         .unpack_archive
                         .as_ref()
                         .map(|x| x.display().to_string())
-                        .unwrap_or_else(|| "Drop an .xce file here or browse.".to_string());
+                        .unwrap_or_else(|| l.t("拖拉 .xce 檔案到此處或點瀏覽。", "Drop an .xce file here or browse.").to_string());
                     ui.label(RichText::new(txt).size(12.0).color(p.text_secondary));
                 });
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if secondary_button(ui, p, !self.is_busy(), "Browse...") {
+                    if secondary_button(ui, p, !self.is_busy(), l.t("瀏覽...", "Browse...")) {
                         if let Some(f) = FileDialog::new()
-                            .set_title("XCE - Select Archive")
+                            .set_title(l.t("XCE - 選擇 .xce 封存檔", "XCE - Select Archive"))
                             .add_filter("XCE Archive", &[DEFAULT_EXT])
                             .add_filter("All Files", &["*"])
                             .pick_file()
@@ -978,17 +1052,17 @@ impl XceGuiApp {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
                 ui.vertical(|ui| {
-                    ui.label(RichText::new("Destination folder").size(14.0).color(p.text_primary));
+                    ui.label(RichText::new(l.t("解壓目標資料夾", "Destination folder")).size(14.0).color(p.text_primary));
                     let txt = self
                         .unpack_dir
                         .as_ref()
                         .map(|x| x.display().to_string())
-                        .unwrap_or_else(|| "Not chosen yet".to_string());
+                        .unwrap_or_else(|| l.t("尚未選擇", "Not chosen yet").to_string());
                     ui.label(RichText::new(txt).size(12.0).color(p.text_secondary));
                 });
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if secondary_button(ui, p, !self.is_busy(), "Choose folder") {
-                        if let Some(d) = FileDialog::new().set_title("XCE - Destination").pick_folder() {
+                    if secondary_button(ui, p, !self.is_busy(), l.t("選擇資料夾", "Choose folder")) {
+                        if let Some(d) = FileDialog::new().set_title(l.t("XCE - 選擇解壓目標資料夾", "XCE - Destination")).pick_folder() {
                             self.unpack_dir = Some(d);
                         }
                     }
@@ -999,12 +1073,12 @@ impl XceGuiApp {
         ui.add_space(12.0);
         ui.horizontal(|ui| {
             let can_run = !self.is_busy() && self.unpack_archive.is_some() && self.unpack_dir.is_some();
-            if accent_button(ui, p, can_run, "Extract", 132.0) {
+            if accent_button(ui, p, can_run, l.t("開始解壓", "Extract"), 132.0) {
                 self.start_unpack();
             }
             if let Some(path) = &self.last_reveal_path {
                 if self.banner.as_ref().map(|(ok, _)| *ok).unwrap_or(false)
-                    && secondary_button(ui, p, true, "Open folder")
+                    && secondary_button(ui, p, true, l.t("開啟資料夾", "Open folder"))
                 {
                     open_in_file_manager(path);
                 }
@@ -1013,20 +1087,21 @@ impl XceGuiApp {
     }
 
     fn draw_inspect_page(&mut self, ui: &mut egui::Ui, p: FluentPalette) {
-        ui.label(RichText::new("Inspect & verify").font(FontId::proportional(24.0)).color(p.text_primary));
-        ui.label(RichText::new("View contents, codecs used, and verify full BLAKE3 integrity.").size(13.0).color(p.text_secondary));
+        let l = self.lang;
+        ui.label(RichText::new(l.t("檢視與驗證", "Inspect & verify")).font(FontId::proportional(24.0)).color(p.text_primary));
+        ui.label(RichText::new(l.t("查看封存內容、各檔採用演算法，並執行完整 BLAKE3 完整性檢查。", "View contents, codecs used, and verify full BLAKE3 integrity.")).size(13.0).color(p.text_secondary));
         ui.add_space(12.0);
 
         win11_card(p).show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
                 ui.vertical(|ui| {
-                    ui.label(RichText::new("Archive file").size(14.0).color(p.text_primary));
+                    ui.label(RichText::new(l.t("封存檔", "Archive file")).size(14.0).color(p.text_primary));
                     let txt = self
                         .inspect_archive
                         .as_ref()
                         .map(|x| x.display().to_string())
-                        .unwrap_or_else(|| "Drop an .xce file here or browse.".to_string());
+                        .unwrap_or_else(|| l.t("拖拉 .xce 檔案到此處或點瀏覽。", "Drop an .xce file here or browse.").to_string());
                     ui.label(RichText::new(txt).size(12.0).color(p.text_secondary));
                 });
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -1034,14 +1109,14 @@ impl XceGuiApp {
                         ui,
                         p,
                         !self.is_busy() && self.inspect_archive.is_some(),
-                        "Verify",
-                        92.0,
+                        l.t("驗證完整性", "Verify"),
+                        102.0,
                     ) {
                         self.start_verify();
                     }
-                    if secondary_button(ui, p, !self.is_busy(), "Browse...") {
+                    if secondary_button(ui, p, !self.is_busy(), l.t("瀏覽...", "Browse...")) {
                         if let Some(f) = FileDialog::new()
-                            .set_title("XCE - Inspect Archive")
+                            .set_title(l.t("XCE - 選擇要檢視的封存檔", "XCE - Inspect Archive"))
                             .add_filter("XCE Archive", &[DEFAULT_EXT])
                             .pick_file()
                         {
@@ -1056,15 +1131,20 @@ impl XceGuiApp {
             ui.add_space(8.0);
             win11_card(p).show(ui, |ui| {
                 ui.set_width(ui.available_width());
-                ui.label(RichText::new(format!("{} file(s)  |  {}", index.entries.len(), index.created_with)).size(12.0).color(p.text_secondary));
+                let meta = if l == Lang::ZhTw {
+                    format!("共 {} 個檔案  |  {}", index.entries.len(), index.created_with)
+                } else {
+                    format!("{} file(s)  |  {}", index.entries.len(), index.created_with)
+                };
+                ui.label(RichText::new(meta).size(12.0).color(p.text_secondary));
                 ui.add_space(6.0);
                 egui::ScrollArea::vertical().max_height(280.0).show(ui, |ui| {
                     egui::Grid::new("win11_grid").striped(true).spacing([18.0, 6.0]).show(ui, |ui| {
-                        ui.label(RichText::new("Codec").size(12.5).color(p.text_secondary));
-                        ui.label(RichText::new("Original").size(12.5).color(p.text_secondary));
-                        ui.label(RichText::new("Stored").size(12.5).color(p.text_secondary));
-                        ui.label(RichText::new("Ratio").size(12.5).color(p.text_secondary));
-                        ui.label(RichText::new("Path").size(12.5).color(p.text_secondary));
+                        ui.label(RichText::new(l.t("策略", "Codec")).size(12.5).color(p.text_secondary));
+                        ui.label(RichText::new(l.t("原始大小", "Original")).size(12.5).color(p.text_secondary));
+                        ui.label(RichText::new(l.t("壓後大小", "Stored")).size(12.5).color(p.text_secondary));
+                        ui.label(RichText::new(l.t("壓縮率", "Ratio")).size(12.5).color(p.text_secondary));
+                        ui.label(RichText::new(l.t("路徑", "Path")).size(12.5).color(p.text_secondary));
                         ui.end_row();
                         for e in &index.entries {
                             let comp: u64 = e.chunks.iter().map(|c| c.comp_len).sum();
@@ -1087,26 +1167,27 @@ impl XceGuiApp {
     }
 
     fn draw_repair_page(&mut self, ui: &mut egui::Ui, p: FluentPalette) {
-        ui.label(RichText::new("Repair archive").font(FontId::proportional(24.0)).color(p.text_primary));
-        ui.label(RichText::new("Reconstruct corrupted shards from an embedded Reed-Solomon REC! record.").size(13.0).color(p.text_secondary));
+        let l = self.lang;
+        ui.label(RichText::new(l.t("修復損壞封存檔", "Repair archive")).font(FontId::proportional(24.0)).color(p.text_primary));
+        ui.label(RichText::new(l.t("透過內建 Reed-Solomon REC! 恢復記錄數學重建損壞區塊並自動重驗。", "Reconstruct corrupted shards from an embedded Reed-Solomon REC! record.")).size(13.0).color(p.text_secondary));
         ui.add_space(12.0);
 
         win11_card(p).show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
                 ui.vertical(|ui| {
-                    ui.label(RichText::new("Damaged archive").size(14.0).color(p.text_primary));
+                    ui.label(RichText::new(l.t("損壞的封存檔", "Damaged archive")).size(14.0).color(p.text_primary));
                     let txt = self
                         .repair_input
                         .as_ref()
                         .map(|x| x.display().to_string())
-                        .unwrap_or_else(|| "Select a corrupted .xce file.".to_string());
+                        .unwrap_or_else(|| l.t("請選擇損壞的 .xce 檔案。", "Select a corrupted .xce file.").to_string());
                     ui.label(RichText::new(txt).size(12.0).color(p.text_secondary));
                 });
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if secondary_button(ui, p, !self.is_busy(), "Browse...") {
+                    if secondary_button(ui, p, !self.is_busy(), l.t("瀏覽...", "Browse...")) {
                         if let Some(f) = FileDialog::new()
-                            .set_title("XCE - Select Damaged Archive")
+                            .set_title(l.t("XCE - 選擇損壞的封存檔", "XCE - Select Damaged Archive"))
                             .add_filter("XCE Archive", &[DEFAULT_EXT])
                             .pick_file()
                         {
@@ -1122,18 +1203,18 @@ impl XceGuiApp {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
                 ui.vertical(|ui| {
-                    ui.label(RichText::new("Save repaired archive").size(14.0).color(p.text_primary));
+                    ui.label(RichText::new(l.t("儲存修復後封存檔", "Save repaired archive")).size(14.0).color(p.text_primary));
                     let txt = self
                         .repair_output
                         .as_ref()
                         .map(|x| x.display().to_string())
-                        .unwrap_or_else(|| "Not chosen yet".to_string());
+                        .unwrap_or_else(|| l.t("尚未選擇", "Not chosen yet").to_string());
                     ui.label(RichText::new(txt).size(12.0).color(p.text_secondary));
                 });
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if secondary_button(ui, p, !self.is_busy(), "Save as...") {
+                    if secondary_button(ui, p, !self.is_busy(), l.t("另存新檔...", "Save as...")) {
                         if let Some(mut out) = FileDialog::new()
-                            .set_title("XCE - Save Repaired Archive")
+                            .set_title(l.t("XCE - 儲存修復後封存檔", "XCE - Save Repaired Archive"))
                             .add_filter("XCE Archive", &[DEFAULT_EXT])
                             .save_file()
                         {
@@ -1150,12 +1231,12 @@ impl XceGuiApp {
         ui.add_space(12.0);
         ui.horizontal(|ui| {
             let can_run = !self.is_busy() && self.repair_input.is_some() && self.repair_output.is_some();
-            if accent_button(ui, p, can_run, "Repair", 132.0) {
+            if accent_button(ui, p, can_run, l.t("開始修復", "Repair"), 132.0) {
                 self.start_repair();
             }
             if let Some(path) = &self.last_reveal_path {
                 if self.banner.as_ref().map(|(ok, _)| *ok).unwrap_or(false)
-                    && secondary_button(ui, p, true, "Show in Explorer")
+                    && secondary_button(ui, p, true, l.t("在檔案總管中顯示", "Show in Explorer"))
                 {
                     open_in_file_manager(path);
                 }
@@ -1164,30 +1245,52 @@ impl XceGuiApp {
     }
 
     fn draw_settings_page(&mut self, ui: &mut egui::Ui, p: FluentPalette) {
-        ui.label(RichText::new("Settings").font(FontId::proportional(24.0)).color(p.text_primary));
-        ui.label(RichText::new("Windows global .xce association and Explorer integration (no admin required).").size(13.0).color(p.text_secondary));
+        let l = self.lang;
+        ui.label(RichText::new(l.t("設定", "Settings")).font(FontId::proportional(24.0)).color(p.text_primary));
+        ui.label(RichText::new(l.t("語言偏好、Windows 全域 .xce 關聯與檔案總管整合（免系統管理員權限）。", "Language, Windows global .xce association and Explorer integration (no admin required).")).size(13.0).color(p.text_secondary));
         ui.add_space(12.0);
+
+        // 語言卡片
+        win11_card(p).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                ui.vertical(|ui| {
+                    ui.label(RichText::new(l.t("介面語言", "Display language")).size(14.0).color(p.text_primary));
+                    ui.label(RichText::new(l.t("可隨時切換繁體中文或英文（自動記住偏好）。", "Switch between Traditional Chinese and English anytime.")).size(12.0).color(p.text_secondary));
+                });
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let next_label = if l == Lang::ZhTw { "English" } else { "繁體中文" };
+                    if secondary_button(ui, p, true, next_label) {
+                        self.lang.toggle();
+                    }
+                });
+            });
+        });
+        ui.add_space(6.0);
 
         win11_card(p).show(ui, |ui| {
             ui.set_width(ui.available_width());
             let state_text = if !self.assoc_status.supported {
-                "Windows only".to_string()
+                l.t("僅支援 Windows", "Windows only").to_string()
             } else if self.assoc_status.registered {
-                "Registered (HKCU)".to_string()
+                l.t("已註冊（HKCU）", "Registered (HKCU)").to_string()
             } else {
-                "Not registered".to_string()
+                l.t("尚未註冊", "Not registered").to_string()
+            };
+            let path_state = if self.assoc_status.in_user_path {
+                l.t("已加入", "Yes")
+            } else {
+                l.t("未加入", "No")
             };
             ui.horizontal(|ui| {
                 ui.vertical(|ui| {
-                    ui.label(RichText::new(".xce global file association").size(14.0).color(p.text_primary));
-                    ui.label(
-                        RichText::new(format!(
-                            "Status: {state_text}  |  User PATH: {}",
-                            if self.assoc_status.in_user_path { "Yes" } else { "No" }
-                        ))
-                        .size(12.0)
-                        .color(p.text_secondary),
-                    );
+                    ui.label(RichText::new(l.t(".xce 全域檔案關聯", ".xce global file association")).size(14.0).color(p.text_primary));
+                    let status_line = if l == Lang::ZhTw {
+                        format!("狀態：{state_text}  |  使用者 PATH：{path_state}")
+                    } else {
+                        format!("Status: {state_text}  |  User PATH: {path_state}")
+                    };
+                    ui.label(RichText::new(status_line).size(12.0).color(p.text_secondary));
                 });
             });
             ui.add_space(10.0);
@@ -1195,8 +1298,8 @@ impl XceGuiApp {
             ui.add_space(8.0);
             ui.horizontal(|ui| {
                 ui.vertical(|ui| {
-                    ui.label(RichText::new("Explorer right-click \"Compress with XCE\"").size(13.5).color(p.text_primary));
-                    ui.label(RichText::new("Adds context menu entry on all files and folders.").size(12.0).color(p.text_secondary));
+                    ui.label(RichText::new(l.t("右鍵選單「Compress with XCE」", "Explorer right-click \"Compress with XCE\"")).size(13.5).color(p.text_primary));
+                    ui.label(RichText::new(l.t("在所有檔案與資料夾的右鍵選單加入快速壓縮項目。", "Adds context menu entry on all files and folders.")).size(12.0).color(p.text_secondary));
                 });
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     fluent_toggle(ui, p, &mut self.assoc_context_menu, self.assoc_status.supported);
@@ -1205,8 +1308,8 @@ impl XceGuiApp {
             ui.add_space(8.0);
             ui.horizontal(|ui| {
                 ui.vertical(|ui| {
-                    ui.label(RichText::new("Add `xce` directory to user PATH").size(13.5).color(p.text_primary));
-                    ui.label(RichText::new("Use `xce` directly in any new terminal window.").size(12.0).color(p.text_secondary));
+                    ui.label(RichText::new(l.t("將 xce 目錄加入使用者 PATH", "Add `xce` directory to user PATH")).size(13.5).color(p.text_primary));
+                    ui.label(RichText::new(l.t("開新終端機即可直接執行 `xce` 指令。", "Use `xce` directly in any new terminal window.")).size(12.0).color(p.text_secondary));
                 });
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     fluent_toggle(ui, p, &mut self.assoc_add_path, self.assoc_status.supported);
@@ -1218,22 +1321,32 @@ impl XceGuiApp {
                     ui,
                     p,
                     self.assoc_status.supported,
-                    "Register .xce",
+                    l.t("註冊 .xce", "Register .xce"),
                     140.0,
                 ) {
                     match assoc::install(self.assoc_context_menu, self.assoc_add_path) {
                         Ok(msg) => {
                             self.assoc_status = assoc::status();
-                            self.banner = Some((true, msg));
+                            let out_msg = if l == Lang::ZhTw {
+                                "已註冊 Windows 全域 .xce 檔案關聯（HKCU，免系統管理員權限）。".to_string()
+                            } else {
+                                msg
+                            };
+                            self.banner = Some((true, out_msg));
                         }
                         Err(e) => self.banner = Some((false, format!("{e:#}"))),
                     }
                 }
-                if secondary_button(ui, p, self.assoc_status.supported, "Remove association") {
+                if secondary_button(ui, p, self.assoc_status.supported, l.t("移除關聯", "Remove association")) {
                     match assoc::remove() {
                         Ok(msg) => {
                             self.assoc_status = assoc::status();
-                            self.banner = Some((true, msg));
+                            let out_msg = if l == Lang::ZhTw {
+                                "已移除 Windows .xce 檔案關聯與右鍵選單項目。".to_string()
+                            } else {
+                                msg
+                            };
+                            self.banner = Some((true, out_msg));
                         }
                         Err(e) => self.banner = Some((false, format!("{e:#}"))),
                     }
@@ -1266,34 +1379,35 @@ impl eframe::App for XceGuiApp {
                     ui.add_space(6.0);
                     ui.label(RichText::new("XCE").font(FontId::proportional(20.0)).color(p.text_primary));
                 });
+                let l = self.lang;
                 ui.horizontal(|ui| {
                     ui.add_space(6.0);
-                    ui.label(RichText::new("Compression Engine").size(11.5).color(p.text_secondary));
+                    ui.label(RichText::new(l.t("極限壓縮引擎", "Compression Engine")).size(11.5).color(p.text_secondary));
                 });
                 ui.add_space(16.0);
 
                 let enabled = !self.is_busy();
-                if nav_item(ui, p, self.tab == Tab::Pack, enabled, "+", "Pack") {
+                if nav_item(ui, p, self.tab == Tab::Pack, enabled, "+", l.t("壓縮", "Pack")) {
                     self.tab = Tab::Pack;
                     self.banner = None;
                 }
                 ui.add_space(2.0);
-                if nav_item(ui, p, self.tab == Tab::Unpack, enabled, "v", "Unpack") {
+                if nav_item(ui, p, self.tab == Tab::Unpack, enabled, "v", l.t("解壓縮", "Unpack")) {
                     self.tab = Tab::Unpack;
                     self.banner = None;
                 }
                 ui.add_space(2.0);
-                if nav_item(ui, p, self.tab == Tab::Inspect, enabled, "#", "Inspect") {
+                if nav_item(ui, p, self.tab == Tab::Inspect, enabled, "#", l.t("檢視 / 驗證", "Inspect")) {
                     self.tab = Tab::Inspect;
                     self.banner = None;
                 }
                 ui.add_space(2.0);
-                if nav_item(ui, p, self.tab == Tab::Repair, enabled, "*", "Repair") {
+                if nav_item(ui, p, self.tab == Tab::Repair, enabled, "*", l.t("修復", "Repair")) {
                     self.tab = Tab::Repair;
                     self.banner = None;
                 }
                 ui.add_space(2.0);
-                if nav_item(ui, p, self.tab == Tab::Settings, enabled, "@", "Settings") {
+                if nav_item(ui, p, self.tab == Tab::Settings, enabled, "@", l.t("設定", "Settings")) {
                     self.tab = Tab::Settings;
                     self.assoc_status = assoc::status();
                     self.banner = None;
@@ -1308,7 +1422,15 @@ impl eframe::App for XceGuiApp {
                     ui.add_space(6.0);
                     ui.horizontal(|ui| {
                         ui.add_space(6.0);
-                        ui.label(RichText::new(if self.dark_mode { "Dark" } else { "Light" }).size(12.5).color(p.text_secondary));
+                        let lang_btn = if l == Lang::ZhTw { "English" } else { "繁體中文" };
+                        if secondary_button(ui, p, true, lang_btn) {
+                            self.lang.toggle();
+                        }
+                    });
+                    ui.add_space(6.0);
+                    ui.horizontal(|ui| {
+                        ui.add_space(6.0);
+                        ui.label(RichText::new(if self.dark_mode { l.t("深色", "Dark") } else { l.t("淺色", "Light") }).size(12.5).color(p.text_secondary));
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             fluent_toggle(ui, p, &mut self.dark_mode, true);
                         });

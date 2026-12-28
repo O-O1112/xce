@@ -13,6 +13,7 @@ pub mod codec_zstd;
 pub mod constants;
 pub mod dedup;
 pub mod format;
+pub mod i18n;
 pub mod recovery;
 
 use std::borrow::Cow;
