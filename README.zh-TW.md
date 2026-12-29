@@ -66,9 +66,15 @@
 | **JSONL 列式編碼速度** | `36.0 MB/s` | — | **`157.3 MB/s`** | **`4.37×` 加速** |
 | **JSONL 列式解碼速度** | `401.2 MB/s` | — | **`572.5 MB/s`** | **`1.43×` 加速** |
 
+## App Freezer（`v0.4.0` — 應用冷凍庫與隨點即解啟動器）
+- **壓縮待機、隨點即解**：將中小型可攜式 App 資料夾（`Ultra` / `Balanced` + `Solid` + `FastCDC`）冷凍成含 `AppMeta` 的 `.xce`（100% 相容既有 `v0.1`–`v0.3` 封存檔）。
+- **雙啟動入口**：支援 **Windows 桌面 `.lnk` 捷徑**（透過 `xce-gui.exe --run` 做到**零黑窗閃爍**）與 **GUI「應用庫」分頁卡片**，底層共用 `xce run`。
+- **LRU 智慧快取**：預設上限 **`2.00 GB` / `7 天`**（可於設定頁調整），常開秒開、冷門自動回收，並以 `.xce_running.lock` 保護執行中快取不被誤刪。
+- **Overlay 差異存檔保護**：執行期間新增／修改／刪除的檔案獨立存於 `%LOCALAPPDATA%\xce\app_data\<id>\`，下次冷解壓自動覆蓋還原；清理快取**絕不刪除設定與存檔**。
+
 ## 雙版本說明
-- **`xce-gui.exe`（桌面 UI 版）**：免裝 Node / WebView2 / Electron；原生 `Segoe UI` + `Microsoft JhengHei` 字型、深淺色切換、手繪 Fluent 滑桿與側邊向量圖示、拖拉檔案、5 段強度選擇、Solid / 去重 / Reed-Solomon 恢復記錄開關、即時結果卡片與一鍵 `.xce` 全域關聯設定。
-- **`xce.exe`（CLI 命令列版）**：支援腳本化指令、`--stream` 串流管線、`--bandwidth <MB/s>` 自動選檔位；無參數啟動則進入雙語互動式檔案總管選單（`[6]` 切換語言並與桌面版同步）。
+- **`xce-gui.exe`（桌面 UI 版）**：免裝 Node / WebView2 / Electron；原生 `Segoe UI` + `Microsoft JhengHei` 字型、深淺色切換、手繪 Fluent 滑桿與側邊向量圖示、**「應用庫」分頁**、拖拉檔案、5 段強度選擇、Solid / 去重 / Reed-Solomon 恢復記錄開關、即時結果卡片與一鍵 `.xce` 全域關聯設定。
+- **`xce.exe`（CLI 命令列版）**：支援腳本化指令、`--stream` 串流管線、`--bandwidth <MB/s>` 自動選檔位、**`freeze` / `run` / `apps` / `cache`** 冷凍庫指令；無參數啟動則進入雙語互動式檔案總管選單（`[6]` 切換語言並與桌面版同步）。
 
 ## 核心壓縮引擎（100% 位元級無損）
 - **智慧精準分派**：自動辨識 `Jpeg`、`StructuredJsonl`、`Csv`、`RawMediaBmpWav`、`X86Binary`、`HighEntropy`、`General`，直接送入最適合管線，不浪費 CPU。
@@ -100,6 +106,13 @@ xce repair damaged.xce -o fixed.xce
 # 註冊 Windows 全域 .xce 關聯、右鍵選單與使用者 PATH（免管理員）
 xce assoc --install --add-path
 xce assoc --remove
+
+# App Freezer：冷凍可攜式 App（附桌面捷徑）、啟動與管理 LRU 快取
+xce freeze .\MyPortableApp -o MyPortableApp.xce --entry MyApp.exe --shortcut
+xce apps
+xce run MyPortableApp.xce
+xce cache --status
+xce cache --prune
 ```
 
 ## 授權

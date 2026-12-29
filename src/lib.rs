@@ -1,3 +1,4 @@
+pub mod app_freezer;
 pub mod assoc;
 pub mod classifier;
 pub mod codec_bcj;
@@ -36,7 +37,7 @@ use crate::constants::{
 use crate::format::{
     read_chunk, read_header, read_index, safe_join, write_chunk, write_header_with_flags,
     write_index_and_footer, write_stream_chunk, write_stream_eof, write_stream_file_end,
-    write_stream_file_start, ArchiveIndex, ChunkRef, CodecId, FileEntry,
+    write_stream_file_start, AppMeta, ArchiveIndex, ChunkRef, CodecId, FileEntry,
 };
 use crate::recovery::append_recovery_section;
 
@@ -541,6 +542,34 @@ pub fn pack_paths_budgeted(
     time_budget_secs: u64,
     show_progress: bool,
 ) -> Result<PackStats> {
+    pack_paths_with_meta(
+        inputs,
+        output,
+        mode,
+        threads,
+        enable_dedup,
+        enable_solid,
+        recovery_percent,
+        time_budget_secs,
+        show_progress,
+        None,
+    )
+}
+
+/// 支援嵌入選填 `AppMeta`（App Freezer 冷凍庫）的封存 API。
+#[allow(clippy::too_many_arguments)]
+pub fn pack_paths_with_meta(
+    inputs: &[PathBuf],
+    output: &Path,
+    mode: Mode,
+    threads: u32,
+    enable_dedup: bool,
+    enable_solid: bool,
+    recovery_percent: u8,
+    time_budget_secs: u64,
+    show_progress: bool,
+    app_meta: Option<AppMeta>,
+) -> Result<PackStats> {
     let t0 = Instant::now();
     let deadline = if mode == Mode::Max && time_budget_secs > 0 {
         Some(t0 + Duration::from_secs(time_budget_secs))
@@ -963,7 +992,7 @@ pub fn pack_paths_budgeted(
         });
     }
 
-    let index = ArchiveIndex::new(entries);
+    let index = ArchiveIndex::with_app(entries, app_meta);
     write_index_and_footer(&mut writer, offset, &index, threads)?;
     writer.flush()?;
     drop(writer);

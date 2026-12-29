@@ -67,8 +67,14 @@ A portable, pure-Rust adaptive lossless compressor shipping **both a native Wind
 | **JSONL Columnar Decoder** | `401.2 MB/s` | — | **`572.5 MB/s`** | **`1.43×` faster** |
 
 ## Downloads & Editions
-- **`xce-gui`** — Native desktop app (`eframe / egui`, no Node/WebView2/Electron required): Windows 11 Fluent Dark/Light themes, custom vector navigation & Fluent sliders, drag & drop, native File Explorer dialogs, 5-level strength selector, Solid / FastCDC dedup / Reed-Solomon sliders, inspect table, one-click repair, and bilingual **`繁體中文 / English`** UI.
-- **`xce`** — Scriptable CLI + bilingual interactive terminal menu (when launched with no arguments), with `--stream` stdin/stdout piping and `--bandwidth <MB/s>` auto-tuning.
+- **`xce-gui`** — Native desktop app (`eframe / egui`, no Node/WebView2/Electron required): Windows 11 Fluent Dark/Light themes, custom vector navigation & Fluent sliders, drag & drop, native File Explorer dialogs, **App Library (App Freezer)** tab, 5-level strength selector, Solid / FastCDC dedup / Reed-Solomon sliders, inspect table, one-click repair, and bilingual **`繁體中文 / English`** UI.
+- **`xce`** — Scriptable CLI + bilingual interactive terminal menu (when launched with no arguments), with `--stream` stdin/stdout piping, `--bandwidth <MB/s>` auto-tuning, and **`freeze` / `run` / `apps` / `cache`** App Freezer commands.
+
+## App Freezer (`v0.4.0` — Freeze & Click-to-Launch Portable Apps)
+- **Pack Once, Launch Anytime**: freeze portable app folders (`Ultra` / `Balanced` + `Solid` + `FastCDC`) into compact `.xce` archives with embedded `AppMeta` (100% backward-compatible with `v0.1`–`v0.3` archives).
+- **Dual Launch Entry**: double-click a Windows **`.lnk` Desktop shortcut** (runs `xce-gui.exe --run` with **zero console flash**) or click **Launch** inside the GUI **Apps** tab — both share `xce run`.
+- **LRU Warm Cache**: default **`2.00 GB` / `7 days`** retention (adjustable in Settings) so frequently used apps launch instantaneously, while idle unlocked caches auto-prune (active PID lockfile prevents evicting running apps).
+- **Overlay Differential Saves**: files added, modified, or deleted during execution are saved separately under `%LOCALAPPDATA%\xce\app_data\<id>\` and re-applied on cold unpack — cache cleanup **never deletes** your app settings or save data.
 
 ## Compression Engines (All 100% Bit-Exact Lossless)
 - **Smart Routing**: classifies every file (`Jpeg`, `StructuredJsonl`, `Csv`, `RawMediaBmpWav`, `X86Binary`, `HighEntropy`, `General`) and dispatches straight to its optimal pipeline.
@@ -114,6 +120,13 @@ xce repair damaged.xce -o fixed.xce
 # Register Windows global .xce association, right-click menu & user PATH (no admin required)
 xce assoc --install --add-path
 xce assoc --remove
+
+# App Freezer: freeze a portable app + create Desktop shortcut, then launch & manage cache
+xce freeze ./MyPortableApp -o MyPortableApp.xce --entry MyApp.exe --shortcut
+xce apps
+xce run MyPortableApp.xce
+xce cache --status
+xce cache --prune
 ```
 
 > **Windows PowerShell 5.1 tip**: Use `cmd /c "xce.exe pack ... -o - --stream | xce.exe unpack - -o ... --stream"` for binary piping (PowerShell 5.1 converts piped stdout to text).

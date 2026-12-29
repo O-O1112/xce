@@ -13,6 +13,12 @@ use eframe::egui::{
 };
 use rfd::FileDialog;
 
+use xce::app_freezer::{
+    app_runtime_state, cache_status, clear_app_cache, create_shortcut, desktop_dir,
+    evict_lru_cache, freeze_app, has_overlay_data, load_cache_config, load_registry,
+    remove_registry_entry, run_app, save_cache_config, scan_candidate_exes, AppPaths, AppRecord,
+    AppRuntimeState, CacheConfig, CacheStatus, FreezeOptions,
+};
 use xce::codec_zstd::{default_threads, Mode};
 use xce::constants::DEFAULT_EXT;
 use xce::format::ArchiveIndex;
@@ -390,6 +396,15 @@ fn draw_nav_icon(painter: &egui::Painter, center: egui::Pos2, tab: Tab, color: C
             painter.line_segment([egui::pos2(cx, cy - 2.5), egui::pos2(cx, cy + 2.3)], s);
             painter.line_segment([egui::pos2(cx - 2.4, cy - 0.1), egui::pos2(cx + 2.4, cy - 0.1)], s);
         }
+        Tab::Apps => {
+            // 2x2 應用庫圓角方格
+            for dx in [-3.4_f32, 3.4_f32] {
+                for dy in [-3.4_f32, 3.4_f32] {
+                    let r = Rect::from_center_size(egui::pos2(cx + dx, cy + dy), Vec2::splat(4.8));
+                    painter.rect_stroke(r, CornerRadius::same(1), s, StrokeKind::Middle);
+                }
+            }
+        }
         Tab::Settings => {
             // 雙水平滑桿設定圖示
             painter.line_segment([egui::pos2(cx - 6.0, cy - 3.0), egui::pos2(cx + 6.0, cy - 3.0)], s);
@@ -482,6 +497,7 @@ enum Tab {
     Unpack,
     Inspect,
     Repair,
+    Apps,
     Settings,
 }
 
@@ -490,6 +506,8 @@ enum WorkerEvent {
     UnpackDone(Result<String, String>),
     VerifyDone(Result<String, String>),
     RepairDone(Result<String, String>),
+    FreezeDone(Result<String, String>),
+    LaunchDone(Result<String, String>),
 }
 
 struct PackResultView {
@@ -529,6 +547,18 @@ struct XceGuiApp {
     assoc_status: assoc::AssocStatus,
     assoc_context_menu: bool,
     assoc_add_path: bool,
+    app_paths: AppPaths,
+    apps_list: Vec<AppRecord>,
+    cache_cfg: CacheConfig,
+    cache_info: CacheStatus,
+    freeze_dir: Option<PathBuf>,
+    freeze_exes: Vec<String>,
+    freeze_exe_idx: usize,
+    freeze_name: String,
+    freeze_out: Option<PathBuf>,
+    freeze_mode: Mode,
+    freeze_overlay: bool,
+    freeze_shortcut: bool,
     busy_label: Option<String>,
     busy_started: Option<Instant>,
     rx: Option<Receiver<WorkerEvent>>,
@@ -538,6 +568,10 @@ struct XceGuiApp {
 
 impl Default for XceGuiApp {
     fn default() -> Self {
+        let app_paths = AppPaths::default_system();
+        let apps_list = load_registry(&app_paths);
+        let cache_cfg = load_cache_config(&app_paths);
+        let cache_info = cache_status(&app_paths);
         Self {
             tab: Tab::Pack,
             lang: Lang::load(),
@@ -559,6 +593,18 @@ impl Default for XceGuiApp {
             assoc_status: assoc::status(),
             assoc_context_menu: true,
             assoc_add_path: true,
+            app_paths,
+            apps_list,
+            cache_cfg,
+            cache_info,
+            freeze_dir: None,
+            freeze_exes: Vec::new(),
+            freeze_exe_idx: 0,
+            freeze_name: String::new(),
+            freeze_out: None,
+            freeze_mode: Mode::Ultra,
+            freeze_overlay: true,
+            freeze_shortcut: true,
             busy_label: None,
             busy_started: None,
             rx: None,
@@ -651,13 +697,20 @@ impl XceGuiApp {
                     WorkerEvent::PackDone(Err(e))
                     | WorkerEvent::UnpackDone(Err(e))
                     | WorkerEvent::VerifyDone(Err(e))
-                    | WorkerEvent::RepairDone(Err(e)) => {
+                    | WorkerEvent::RepairDone(Err(e))
+                    | WorkerEvent::FreezeDone(Err(e))
+                    | WorkerEvent::LaunchDone(Err(e)) => {
                         self.banner = Some((false, e));
+                        self.refresh_apps();
                     }
                     WorkerEvent::UnpackDone(Ok(msg))
                     | WorkerEvent::VerifyDone(Ok(msg))
                     | WorkerEvent::RepairDone(Ok(msg)) => {
                         self.banner = Some((true, msg));
+                    }
+                    WorkerEvent::FreezeDone(Ok(msg)) | WorkerEvent::LaunchDone(Ok(msg)) => {
+                        self.banner = Some((true, msg));
+                        self.refresh_apps();
                     }
                 }
             } else {
@@ -702,6 +755,13 @@ impl XceGuiApp {
             Tab::Repair => {
                 if let Some(p) = dropped.into_iter().next() {
                     self.set_repair_input(p);
+                }
+            }
+            Tab::Apps => {
+                if let Some(p) = dropped.into_iter().next() {
+                    if p.is_dir() {
+                        self.set_freeze_dir(p);
+                    }
                 }
             }
             Tab::Settings => {}
@@ -1550,6 +1610,538 @@ impl XceGuiApp {
                 }
             });
         });
+
+        ui.add_space(8.0);
+        win11_card(p).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.label(
+                RichText::new(l.t("App Freezer — LRU 智慧快取設定", "App Freezer — LRU Cache Settings"))
+                    .size(14.0)
+                    .color(p.text_primary),
+            );
+            ui.label(
+                RichText::new(l.t(
+                    "保留最近常開的 App 快取以實現秒開，超過容量或天數自動回收（絕不刪除 Overlay 存檔）。",
+                    "Keep frequently launched app caches warm; auto-prune oldest unlocked caches (overlay saves are never deleted).",
+                ))
+                .size(12.0)
+                .color(p.text_secondary),
+            );
+            ui.add_space(8.0);
+            let mut max_gb = (self.cache_cfg.max_cache_bytes / 1_000_000_000).clamp(1, 20);
+            let mut changed = false;
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new(l.t("最大快取容量：", "Max cache size:"))
+                        .size(12.5)
+                        .color(p.text_secondary),
+                );
+                if fluent_slider(ui, p, &mut max_gb, 20, " GB", 200.0, true).changed() {
+                    self.cache_cfg.max_cache_bytes = max_gb.max(1) * 1_000_000_000;
+                    changed = true;
+                }
+            });
+            ui.add_space(6.0);
+            let mut max_days = self.cache_cfg.max_age_days.clamp(1, 90);
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new(l.t("快取保留天數：", "Max idle age:"))
+                        .size(12.5)
+                        .color(p.text_secondary),
+                );
+                if fluent_slider(ui, p, &mut max_days, 90, l.t(" 天", " d"), 200.0, true).changed() {
+                    self.cache_cfg.max_age_days = max_days.max(1);
+                    changed = true;
+                }
+            });
+            if changed {
+                let _ = save_cache_config(&self.app_paths, &self.cache_cfg);
+                self.cache_info = cache_status(&self.app_paths);
+            }
+        });
+    }
+
+    fn refresh_apps(&mut self) {
+        self.apps_list = load_registry(&self.app_paths);
+        self.cache_cfg = load_cache_config(&self.app_paths);
+        self.cache_info = cache_status(&self.app_paths);
+    }
+
+    fn set_freeze_dir(&mut self, dir: PathBuf) {
+        let name = dir
+            .file_name()
+            .map(|s| s.to_string_lossy().to_string())
+            .unwrap_or_else(|| "App".to_string());
+        let parent = dir
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .map(|p| p.to_path_buf())
+            .unwrap_or_else(|| PathBuf::from("."));
+        self.freeze_exes = scan_candidate_exes(&dir);
+        self.freeze_exe_idx = 0;
+        self.freeze_name = name.clone();
+        self.freeze_out = Some(parent.join(format!("{name}.{DEFAULT_EXT}")));
+        self.freeze_dir = Some(dir);
+    }
+
+    fn start_freeze(&mut self) {
+        let Some(app_dir) = self.freeze_dir.clone() else {
+            return;
+        };
+        let Some(out_path) = self.freeze_out.clone() else {
+            return;
+        };
+        let Some(entry_rel) = self.freeze_exes.get(self.freeze_exe_idx).cloned() else {
+            return;
+        };
+        let paths = self.app_paths.clone();
+        let name = if self.freeze_name.trim().is_empty() {
+            None
+        } else {
+            Some(self.freeze_name.trim().to_string())
+        };
+        let mode = self.freeze_mode;
+        let overlay_save = self.freeze_overlay;
+        let create_shortcut_in = if self.freeze_shortcut {
+            desktop_dir()
+        } else {
+            None
+        };
+        let lang = self.lang;
+        let (tx, rx) = mpsc::channel();
+        self.busy_label = Some(
+            lang.t(
+                "正在冷凍打包 App 並建立應用庫紀錄",
+                "Freezing portable app into .xce archive",
+            )
+            .to_string(),
+        );
+        self.busy_started = Some(Instant::now());
+        self.banner = None;
+        self.rx = Some(rx);
+
+        thread::spawn(move || {
+            let res = freeze_app(
+                &paths,
+                &app_dir,
+                &out_path,
+                FreezeOptions {
+                    name,
+                    entry_exe_rel: entry_rel,
+                    default_args: Vec::new(),
+                    mode,
+                    solid: true,
+                    overlay_save,
+                    create_shortcut_in,
+                    show_progress: false,
+                },
+            )
+            .map(|rec| {
+                let ratio = if rec.raw_bytes == 0 {
+                    100.0
+                } else {
+                    rec.archive_bytes as f64 / rec.raw_bytes as f64 * 100.0
+                };
+                if lang == Lang::ZhTw {
+                    format!(
+                        "已冷凍「{}」：{} -> {}（{ratio:.2}%）{}",
+                        rec.name,
+                        fmt_bytes(rec.raw_bytes),
+                        fmt_bytes(rec.archive_bytes),
+                        if rec.shortcut_path.is_some() {
+                            "，並已建立桌面捷徑"
+                        } else {
+                            ""
+                        }
+                    )
+                } else {
+                    format!(
+                        "Frozen \"{}\": {} -> {} ({ratio:.2}%){}",
+                        rec.name,
+                        fmt_bytes(rec.raw_bytes),
+                        fmt_bytes(rec.archive_bytes),
+                        if rec.shortcut_path.is_some() {
+                            " + Desktop shortcut"
+                        } else {
+                            ""
+                        }
+                    )
+                }
+            })
+            .map_err(|e| format!("{e:#}"));
+            let _ = tx.send(WorkerEvent::FreezeDone(res));
+        });
+    }
+
+    fn start_launch_app(&mut self, rec: AppRecord) {
+        let paths = self.app_paths.clone();
+        let archive = rec.archive_path.clone();
+        let name = rec.name.clone();
+        let lang = self.lang;
+        let (tx, rx) = mpsc::channel();
+        self.busy_label = Some(if lang == Lang::ZhTw {
+            format!("正在解壓／啟動「{name}」...")
+        } else {
+            format!("Unpacking / running \"{name}\"...")
+        });
+        self.busy_started = Some(Instant::now());
+        self.banner = None;
+        self.rx = Some(rx);
+
+        thread::spawn(move || {
+            let res = run_app(&paths, &archive, &[], false, false)
+                .map(|(code, warm)| {
+                    if lang == Lang::ZhTw {
+                        format!(
+                            "「{name}」已結束（代碼 {code}，{}啟動，存檔已同步）",
+                            if warm { "熱快取秒開" } else { "冷解壓" }
+                        )
+                    } else {
+                        format!(
+                            "\"{name}\" exited (code {code}, {} launch, overlay synced)",
+                            if warm { "warm" } else { "cold" }
+                        )
+                    }
+                })
+                .map_err(|e| format!("{e:#}"));
+            let _ = tx.send(WorkerEvent::LaunchDone(res));
+        });
+    }
+
+    fn draw_apps_page(&mut self, ui: &mut egui::Ui, p: FluentPalette) {
+        let l = self.lang;
+        ui.label(
+            RichText::new(l.t("應用庫（App Freezer）", "App Library (Freezer)"))
+                .font(FontId::proportional(24.0))
+                .color(p.text_primary),
+        );
+        ui.label(
+            RichText::new(l.t(
+                "把中小型免安裝 App 冷凍壓縮，點擊即解壓啟動，搭配 LRU 快取與 Overlay 差異存檔保護。",
+                "Freeze portable apps into compact .xce archives; click to unpack & launch with LRU cache and overlay saves.",
+            ))
+            .size(13.0)
+            .color(p.text_secondary),
+        );
+        ui.add_space(12.0);
+
+        // 總覽與快取條
+        let total_raw: u64 = self.apps_list.iter().map(|a| a.raw_bytes).sum();
+        let total_arch: u64 = self.apps_list.iter().map(|a| a.archive_bytes).sum();
+        let saved = total_raw.saturating_sub(total_arch);
+        let max_b = self.cache_info.max_cache_bytes.max(1);
+        let cache_pct = (self.cache_info.total_bytes as f32 / max_b as f32).clamp(0.0, 1.0);
+
+        win11_card(p).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                ui.vertical(|ui| {
+                    let stat = if l == Lang::ZhTw {
+                        format!(
+                            "已冷凍 {} 個 App  ·  累積節省 {}（{} → {}）",
+                            self.apps_list.len(),
+                            fmt_bytes(saved),
+                            fmt_bytes(total_raw),
+                            fmt_bytes(total_arch)
+                        )
+                    } else {
+                        format!(
+                            "{} frozen app(s)  ·  Saved {} ({} → {})",
+                            self.apps_list.len(),
+                            fmt_bytes(saved),
+                            fmt_bytes(total_raw),
+                            fmt_bytes(total_arch)
+                        )
+                    };
+                    ui.label(RichText::new(stat).size(13.5).color(p.text_primary));
+                    let cache_line = if l == Lang::ZhTw {
+                        format!(
+                            "LRU 快取：{} / {}（{} 個熱快取 · 保留 {} 天）",
+                            fmt_bytes(self.cache_info.total_bytes),
+                            fmt_bytes(self.cache_info.max_cache_bytes),
+                            self.cache_info.cached_apps,
+                            self.cache_info.max_age_days
+                        )
+                    } else {
+                        format!(
+                            "LRU Cache: {} / {} ({} cached · {} day retention)",
+                            fmt_bytes(self.cache_info.total_bytes),
+                            fmt_bytes(self.cache_info.max_cache_bytes),
+                            self.cache_info.cached_apps,
+                            self.cache_info.max_age_days
+                        )
+                    };
+                    ui.label(RichText::new(cache_line).size(12.0).color(p.text_secondary));
+                });
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if secondary_button(
+                        ui,
+                        p,
+                        !self.is_busy(),
+                        l.t("立即 LRU 清理", "Prune LRU"),
+                    ) {
+                        match evict_lru_cache(&self.app_paths, &self.cache_cfg, None) {
+                            Ok((cnt, freed)) => {
+                                self.cache_info = cache_status(&self.app_paths);
+                                let msg = if l == Lang::ZhTw {
+                                    format!("LRU 清理完成：已回收 {cnt} 個快取，釋放 {}", fmt_bytes(freed))
+                                } else {
+                                    format!("Pruned {cnt} cache(s), freed {}", fmt_bytes(freed))
+                                };
+                                self.banner = Some((true, msg));
+                            }
+                            Err(e) => self.banner = Some((false, format!("{e:#}"))),
+                        }
+                    }
+                    if secondary_button(ui, p, true, l.t("重新整理", "Refresh")) {
+                        self.refresh_apps();
+                    }
+                });
+            });
+            ui.add_space(6.0);
+            let bar_rect = ui.allocate_exact_size(Vec2::new(ui.available_width(), 6.0), Sense::hover()).0;
+            ui.painter().rect_filled(bar_rect, CornerRadius::same(3), p.subtle_bg);
+            if cache_pct > 0.0 {
+                let fill = Rect::from_min_max(
+                    bar_rect.min,
+                    egui::pos2(bar_rect.left() + bar_rect.width() * cache_pct, bar_rect.bottom()),
+                );
+                ui.painter().rect_filled(fill, CornerRadius::same(3), p.accent);
+            }
+        });
+        ui.add_space(8.0);
+
+        // 冷凍新 App 卡片
+        win11_card(p).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                ui.vertical(|ui| {
+                    ui.label(
+                        RichText::new(l.t("冷凍新 App 資料夾", "Freeze a portable app folder"))
+                            .size(14.0)
+                            .color(p.text_primary),
+                    );
+                    let dir_txt = self
+                        .freeze_dir
+                        .as_ref()
+                        .map(|x| x.display().to_string())
+                        .unwrap_or_else(|| {
+                            l.t(
+                                "拖拉可攜式 App 資料夾進來，或點右側按鈕選擇。",
+                                "Drop a portable app folder here or browse.",
+                            )
+                            .to_string()
+                        });
+                    ui.label(RichText::new(dir_txt).size(12.0).color(p.text_secondary));
+                });
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if secondary_button(
+                        ui,
+                        p,
+                        !self.is_busy(),
+                        l.t("選擇 App 資料夾", "Pick app folder"),
+                    ) {
+                        if let Some(dir) = FileDialog::new()
+                            .set_title(l.t("XCE - 選擇要冷凍的 App 資料夾", "XCE - Select App Folder"))
+                            .pick_folder()
+                        {
+                            self.set_freeze_dir(dir);
+                        }
+                    }
+                });
+            });
+
+            if self.freeze_dir.is_some() {
+                ui.add_space(10.0);
+                ui.separator();
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(l.t("顯示名稱：", "Name:")).size(12.5).color(p.text_secondary));
+                    ui.add_enabled(
+                        !self.is_busy(),
+                        egui::TextEdit::singleline(&mut self.freeze_name).desired_width(180.0),
+                    );
+                    ui.add_space(12.0);
+                    ui.label(RichText::new(l.t("入口程式：", "Entry:")).size(12.5).color(p.text_secondary));
+                    if self.freeze_exes.is_empty() {
+                        ui.label(
+                            RichText::new(l.t("未偵測到執行檔", "No executable found"))
+                                .size(12.5)
+                                .color(p.err_fg),
+                        );
+                    } else {
+                        let cur = self
+                            .freeze_exes
+                            .get(self.freeze_exe_idx)
+                            .cloned()
+                            .unwrap_or_default();
+                        egui::ComboBox::from_id_salt("freeze_exe_combo")
+                            .selected_text(cur)
+                            .width(240.0)
+                            .show_ui(ui, |ui| {
+                                for (idx, item) in self.freeze_exes.iter().enumerate() {
+                                    ui.selectable_value(&mut self.freeze_exe_idx, idx, item);
+                                }
+                            });
+                    }
+                });
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(l.t("壓縮模式：", "Mode:")).size(12.5).color(p.text_secondary));
+                    for m in [Mode::Balanced, Mode::Ultra] {
+                        let sel = self.freeze_mode == m;
+                        let btn = egui::Button::new(
+                            RichText::new(mode_display_label(m, l))
+                                .size(12.5)
+                                .color(if sel { p.accent_text } else { p.text_primary }),
+                        )
+                        .fill(if sel { p.accent } else { p.subtle_bg })
+                        .stroke(if sel {
+                            Stroke::NONE
+                        } else {
+                            Stroke::new(1.0, p.card_stroke)
+                        })
+                        .corner_radius(CornerRadius::same(5))
+                        .min_size(Vec2::new(98.0, 26.0));
+                        if ui.add_enabled(!self.is_busy(), btn).clicked() {
+                            self.freeze_mode = m;
+                        }
+                    }
+                    let busy = self.is_busy();
+                    ui.add_space(16.0);
+                    ui.label(RichText::new(l.t("Overlay 存檔保護", "Overlay saves")).size(12.5).color(p.text_secondary));
+                    fluent_toggle(ui, p, &mut self.freeze_overlay, !busy);
+                    #[cfg(target_os = "windows")]
+                    {
+                        ui.add_space(12.0);
+                        ui.label(RichText::new(l.t("建立桌面捷徑", "Desktop shortcut")).size(12.5).color(p.text_secondary));
+                        fluent_toggle(ui, p, &mut self.freeze_shortcut, !busy);
+                    }
+                });
+                ui.add_space(10.0);
+                let can_freeze = !self.is_busy()
+                    && self.freeze_out.is_some()
+                    && !self.freeze_exes.is_empty();
+                ui.horizontal(|ui| {
+                    if accent_button(ui, p, can_freeze, l.t("開始冷凍", "Freeze App"), 126.0) {
+                        self.start_freeze();
+                    }
+                    if let Some(out) = &self.freeze_out {
+                        ui.label(
+                            RichText::new(format!("→ {}", out.display()))
+                                .size(11.5)
+                                .color(p.text_secondary),
+                        );
+                    }
+                });
+            }
+        });
+        ui.add_space(10.0);
+
+        // App 清單
+        let snapshot = self.apps_list.clone();
+        if snapshot.is_empty() {
+            win11_card(p).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.label(
+                    RichText::new(l.t(
+                        "目前還沒有冷凍任何 App。選一個免安裝工具資料夾試試看吧！",
+                        "No frozen apps yet. Pick a portable app folder above to freeze your first one!",
+                    ))
+                    .size(13.0)
+                    .color(p.text_secondary),
+                );
+            });
+        } else {
+            for rec in snapshot {
+                let st = app_runtime_state(&self.app_paths, &rec.id);
+                let has_ov = has_overlay_data(&self.app_paths, &rec.id);
+                let ratio = if rec.raw_bytes == 0 {
+                    100.0
+                } else {
+                    rec.archive_bytes as f64 / rec.raw_bytes as f64 * 100.0
+                };
+                win11_card(p).show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.horizontal(|ui| {
+                        ui.vertical(|ui| {
+                            ui.horizontal(|ui| {
+                                ui.label(RichText::new(&rec.name).size(15.0).color(p.text_primary));
+                                let (badge, fg, bg) = match st {
+                                    AppRuntimeState::Running => (l.t("執行中", "Running"), p.accent, p.subtle_bg),
+                                    AppRuntimeState::Cached => (l.t("熱快取 秒開", "Warm cache"), p.ok_fg, p.ok_bg),
+                                    AppRuntimeState::Frozen => (l.t("冷凍中", "Frozen"), p.text_secondary, p.subtle_bg),
+                                };
+                                egui::Frame::new()
+                                    .fill(bg)
+                                    .corner_radius(CornerRadius::same(4))
+                                    .inner_margin(Margin::symmetric(6, 2))
+                                    .show(ui, |ui| {
+                                        ui.label(RichText::new(badge).size(11.0).color(fg));
+                                    });
+                                if has_ov {
+                                    egui::Frame::new()
+                                        .fill(p.subtle_bg)
+                                        .corner_radius(CornerRadius::same(4))
+                                        .inner_margin(Margin::symmetric(6, 2))
+                                        .show(ui, |ui| {
+                                            ui.label(
+                                                RichText::new(l.t("有存檔", "Overlay"))
+                                                    .size(11.0)
+                                                    .color(p.accent),
+                                            );
+                                        });
+                                }
+                            });
+                            ui.label(
+                                RichText::new(format!(
+                                    "{} → {} ({ratio:.1}%)  ·  {}",
+                                    fmt_bytes(rec.raw_bytes),
+                                    fmt_bytes(rec.archive_bytes),
+                                    rec.archive_path.display()
+                                ))
+                                .size(11.5)
+                                .color(p.text_secondary),
+                            );
+                        });
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if secondary_button(ui, p, !self.is_busy(), l.t("移除", "Remove")) {
+                                let _ = remove_registry_entry(&self.app_paths, &rec.id);
+                                self.refresh_apps();
+                            }
+                            if st == AppRuntimeState::Cached
+                                && secondary_button(ui, p, !self.is_busy(), l.t("回收快取", "Free cache"))
+                            {
+                                match clear_app_cache(&self.app_paths, &rec.id) {
+                                    Ok(_) => self.refresh_apps(),
+                                    Err(e) => self.banner = Some((false, format!("{e:#}"))),
+                                }
+                            }
+                            #[cfg(target_os = "windows")]
+                            if secondary_button(ui, p, true, l.t("建立捷徑", "Shortcut")) {
+                                if let Some(d) = desktop_dir() {
+                                    match create_shortcut(&rec.archive_path, &rec.name, &d) {
+                                        Ok(p_lnk) => {
+                                            let msg = if l == Lang::ZhTw {
+                                                format!("已建立桌面捷徑：{}", p_lnk.display())
+                                            } else {
+                                                format!("Shortcut created: {}", p_lnk.display())
+                                            };
+                                            self.banner = Some((true, msg));
+                                        }
+                                        Err(e) => self.banner = Some((false, format!("{e:#}"))),
+                                    }
+                                }
+                            }
+                            if accent_button(ui, p, !self.is_busy(), l.t("啟動", "Launch"), 76.0) {
+                                self.start_launch_app(rec);
+                            }
+                        });
+                    });
+                });
+                ui.add_space(6.0);
+            }
+        }
     }
 }
 
@@ -1604,9 +2196,17 @@ impl eframe::App for XceGuiApp {
                     self.banner = None;
                 }
                 ui.add_space(2.0);
+                if nav_item(ui, p, self.tab == Tab::Apps, enabled, Tab::Apps, l.t("應用庫", "Apps")) {
+                    self.tab = Tab::Apps;
+                    self.refresh_apps();
+                    self.banner = None;
+                }
+                ui.add_space(2.0);
                 if nav_item(ui, p, self.tab == Tab::Settings, enabled, Tab::Settings, l.t("設定", "Settings")) {
                     self.tab = Tab::Settings;
                     self.assoc_status = assoc::status();
+                    self.cache_cfg = load_cache_config(&self.app_paths);
+                    self.cache_info = cache_status(&self.app_paths);
                     self.banner = None;
                 }
 
@@ -1645,6 +2245,7 @@ impl eframe::App for XceGuiApp {
                         Tab::Unpack => self.draw_unpack_page(ui, p),
                         Tab::Inspect => self.draw_inspect_page(ui, p),
                         Tab::Repair => self.draw_repair_page(ui, p),
+                        Tab::Apps => self.draw_apps_page(ui, p),
                         Tab::Settings => self.draw_settings_page(ui, p),
                     }
 
@@ -1722,12 +2323,118 @@ fn build_initial_app() -> XceGuiApp {
     app
 }
 
+/// 桌面捷徑 `--run <app.xce>` 專用的輕量無黑窗啟動視窗。
+struct LauncherApp {
+    lang: Lang,
+    app_name: String,
+    error: Option<String>,
+    rx: Receiver<Result<(i32, bool), String>>,
+}
+
+impl eframe::App for LauncherApp {
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        let ctx = ui.ctx().clone();
+        let p = FluentPalette::dark();
+        apply_fluent_theme(&ctx, p);
+
+        if let Ok(res) = self.rx.try_recv() {
+            match res {
+                Ok(_) => {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                }
+                Err(e) => {
+                    self.error = Some(e);
+                }
+            }
+        } else if self.error.is_none() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(100));
+        }
+
+        egui::CentralPanel::default()
+            .frame(egui::Frame::new().fill(p.mica_base).inner_margin(Margin::symmetric(20, 18)))
+            .show(ui, |ui| {
+                if let Some(err) = &self.error {
+                    ui.label(
+                        RichText::new(self.lang.t("啟動失敗", "Launch failed"))
+                            .size(16.0)
+                            .color(p.err_fg),
+                    );
+                    ui.add_space(6.0);
+                    ui.label(RichText::new(err).size(12.5).color(p.text_primary));
+                    ui.add_space(12.0);
+                    if accent_button(ui, p, true, self.lang.t("關閉", "Close"), 90.0) {
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                    }
+                } else {
+                    ui.horizontal(|ui| {
+                        ui.spinner();
+                        ui.label(
+                            RichText::new(if self.lang == Lang::ZhTw {
+                                format!("正在準備並執行「{}」...", self.app_name)
+                            } else {
+                                format!("Launching \"{}\"...", self.app_name)
+                            })
+                            .size(14.0)
+                            .color(p.text_primary),
+                        );
+                    });
+                    ui.add_space(6.0);
+                    ui.label(
+                        RichText::new(self.lang.t(
+                            "關閉目標 App 後會自動同步 Overlay 存檔並執行 LRU 快取管理。",
+                            "Overlay saves sync and LRU cache prunes automatically after exit.",
+                        ))
+                        .size(11.5)
+                        .color(p.text_secondary),
+                    );
+                }
+            });
+    }
+}
+
 fn main() -> eframe::Result<()> {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.len() >= 2 && args[0] == "--run" {
+        let archive = PathBuf::from(&args[1]);
+        let extra = args[2..].to_vec();
+        let app_name = archive
+            .file_stem()
+            .map(|s| s.to_string_lossy().to_string())
+            .unwrap_or_else(|| "App".to_string());
+        let (tx, rx) = mpsc::channel();
+        thread::spawn(move || {
+            let paths = AppPaths::default_system();
+            let res = run_app(&paths, &archive, &extra, false, false).map_err(|e| format!("{e:#}"));
+            let _ = tx.send(res);
+        });
+        let options = eframe::NativeOptions {
+            viewport: egui::ViewportBuilder::default()
+                .with_title("XCE Launcher")
+                .with_inner_size([400.0, 128.0])
+                .with_resizable(false),
+            ..Default::default()
+        };
+        return eframe::run_native(
+            "XCE Launcher",
+            options,
+            Box::new(move |cc| {
+                setup_fonts(&cc.egui_ctx);
+                apply_fluent_theme(&cc.egui_ctx, FluentPalette::dark());
+                Ok(Box::new(LauncherApp {
+                    lang: Lang::load(),
+                    app_name,
+                    error: None,
+                    rx,
+                }))
+            }),
+        );
+    }
+
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("XCE")
-            .with_inner_size([840.0, 560.0])
-            .with_min_inner_size([680.0, 460.0]),
+            .with_inner_size([880.0, 600.0])
+            .with_min_inner_size([720.0, 480.0]),
         ..Default::default()
     };
     eframe::run_native(

@@ -46,3 +46,12 @@
 附掛於主封存檔（`0..main_len`）之後，採用純 Rust GF(2⁸) Reed-Solomon（`DATA_SHARDS = 16`, `parity_shards = 1..32`）：
 - 每個 stripe 記錄：`data_hashes (16 × 32B)` + `parity_hashes (P × 32B)` + `parity_data (P × shard_size)`。
 - 尾端 `REC!` Footer（36B）：`main_len (u64)` + `shard_size (u64)` + `data_shards (u16)` + `parity_shards (u16)` + `num_stripes (u32)` + `meta_blake3_8 (8B)` + `"REC!" (4B)`。
+
+## 4. App Freezer 選填索引欄位（`v0.4.0` 向後相容擴充）
+一般 JSON `ArchiveIndex` 內可選填 `app` 物件（舊版封存檔自動省略／反序列化為 `None`，不影響 `FILE_MAGIC` 或 `FORMAT_VERSION`）：
+- `id`: 唯一識別碼，用來穩定配對 `%LOCALAPPDATA%\xce\run_cache\<id>\` 與 `app_data\<id>\`
+- `name`: 顯示名稱
+- `entry_exe`: 封存檔內相對入口執行檔路徑（統一使用 `/`）
+- `default_args`: 啟動預設參數陣列
+- `working_dir`: 相對工作目錄（空白則取 `entry_exe` 所在資料夾）
+- `overlay_save`: 是否啟用執行結束後的 Overlay 差異存檔保護（預設 `true`）

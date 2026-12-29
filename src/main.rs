@@ -6,6 +6,11 @@ use std::path::PathBuf;
 use anyhow::Result;
 use clap::{Parser, Subcommand};
 
+use xce::app_freezer::{
+    self, app_runtime_state, cache_status, clear_all_caches, evict_lru_cache, freeze_app,
+    has_overlay_data, load_cache_config, load_registry, run_app, AppPaths, AppRuntimeState,
+    FreezeOptions,
+};
 use xce::codec_zstd::{auto_mode_for_bandwidth, default_threads, Mode};
 use xce::constants::{APP_NAME, DEFAULT_EXT};
 use xce::{
@@ -102,6 +107,60 @@ enum Commands {
         /// Skip adding the generic right-click "Compress with XCE" menu on all files/folders
         #[arg(long, default_value_t = false)]
         no_context_menu: bool,
+    },
+    /// Freeze a portable app folder into a launchable .xce archive (App Freezer)
+    Freeze {
+        /// Portable app folder to freeze
+        app_dir: PathBuf,
+        /// Output .xce archive path
+        #[arg(short, long)]
+        output: PathBuf,
+        /// Relative path to the entry executable inside app_dir
+        #[arg(long)]
+        entry: String,
+        /// Display name (defaults to folder name)
+        #[arg(long)]
+        name: Option<String>,
+        /// Compression mode (balanced / ultra; default ultra)
+        #[arg(short, long, value_enum, default_value_t = Mode::Ultra)]
+        mode: Mode,
+        /// Disable Solid cross-file compression
+        #[arg(long, default_value_t = false)]
+        no_solid: bool,
+        /// Disable Overlay differential save protection
+        #[arg(long, default_value_t = false)]
+        no_overlay: bool,
+        /// Default arguments passed when launching the app
+        #[arg(long = "arg")]
+        default_args: Vec<String>,
+        /// Create a Windows .lnk shortcut in the Desktop folder (or optional directory)
+        #[arg(long)]
+        shortcut: Option<Option<PathBuf>>,
+    },
+    /// Decompress (or reuse warm LRU cache) and launch a frozen .xce app
+    Run {
+        /// Frozen .xce app archive path
+        archive: PathBuf,
+        /// Immediately delete runtime cache after the app exits (overlay saves are kept)
+        #[arg(long, default_value_t = false)]
+        clean_on_exit: bool,
+        /// Extra arguments forwarded to the app after `--`
+        #[arg(last = true)]
+        args: Vec<String>,
+    },
+    /// List frozen apps registered in the local App Freezer library
+    Apps,
+    /// Inspect, prune (LRU), or clear runtime cache (never deletes overlay save data)
+    Cache {
+        /// Show cache usage summary
+        #[arg(long, default_value_t = false)]
+        status: bool,
+        /// Run LRU eviction using configured size/age limits
+        #[arg(long, default_value_t = false)]
+        prune: bool,
+        /// Delete all unlocked runtime caches
+        #[arg(long, default_value_t = false)]
+        clear: bool,
     },
 }
 
@@ -358,6 +417,129 @@ fn main() -> Result<()> {
                     println!("CLI executable    : {}", c.display());
                 }
             }
+        }
+        Commands::Freeze {
+            app_dir,
+            output,
+            entry,
+            name,
+            mode,
+            no_solid,
+            no_overlay,
+            default_args,
+            shortcut,
+        } => {
+            let paths = AppPaths::default_system();
+            let create_shortcut_in = match shortcut {
+                Some(Some(dir)) => Some(dir),
+                Some(None) => app_freezer::desktop_dir(),
+                None => None,
+            };
+            let rec = freeze_app(
+                &paths,
+                &app_dir,
+                &output,
+                FreezeOptions {
+                    name,
+                    entry_exe_rel: entry,
+                    default_args,
+                    mode,
+                    solid: !no_solid,
+                    overlay_save: !no_overlay,
+                    create_shortcut_in,
+                    show_progress: true,
+                },
+            )?;
+            let ratio = if rec.raw_bytes == 0 {
+                100.0
+            } else {
+                rec.archive_bytes as f64 / rec.raw_bytes as f64 * 100.0
+            };
+            println!("Frozen app registered: {} ({})", rec.name, rec.id);
+            println!(
+                "  Original : {}  ->  Archive: {} ({ratio:.2}%)",
+                fmt_bytes(rec.raw_bytes),
+                fmt_bytes(rec.archive_bytes)
+            );
+            println!("  Entry    : {}", rec.entry_exe);
+            println!("  Overlay  : {}", if rec.overlay_save { "enabled" } else { "disabled" });
+            if let Some(sc) = rec.shortcut_path {
+                println!("  Shortcut : {}", sc.display());
+            }
+            println!("  Launch   : xce run \"{}\"", rec.archive_path.display());
+        }
+        Commands::Run {
+            archive,
+            clean_on_exit,
+            args,
+        } => {
+            let paths = AppPaths::default_system();
+            let (code, warm) = run_app(&paths, &archive, &args, clean_on_exit, true)?;
+            println!(
+                "App exited with code {code} ({} launch).",
+                if warm { "warm cache" } else { "cold unpack" }
+            );
+            if code != 0 {
+                std::process::exit(code);
+            }
+        }
+        Commands::Apps => {
+            let paths = AppPaths::default_system();
+            let apps = load_registry(&paths);
+            if apps.is_empty() {
+                println!("No frozen apps yet. Try: xce freeze <app_dir> -o app.xce --entry app.exe");
+                return Ok(());
+            }
+            println!(
+                "{:<22} {:>10} {:>10} {:>8} {:<10} {}",
+                "NAME", "ORIGINAL", "ARCHIVE", "SAVED", "STATE", "ARCHIVE PATH"
+            );
+            for a in apps {
+                let saved = if a.raw_bytes == 0 {
+                    0.0
+                } else {
+                    (1.0 - a.archive_bytes as f64 / a.raw_bytes as f64) * 100.0
+                };
+                let state = match app_runtime_state(&paths, &a.id) {
+                    AppRuntimeState::Frozen => "frozen",
+                    AppRuntimeState::Cached => "cached",
+                    AppRuntimeState::Running => "running",
+                };
+                let ov = if has_overlay_data(&paths, &a.id) { "+" } else { "" };
+                println!(
+                    "{:<22} {:>10} {:>10} {:>7.1}% {:<10} {}",
+                    a.name,
+                    fmt_bytes(a.raw_bytes),
+                    fmt_bytes(a.archive_bytes),
+                    saved,
+                    format!("{state}{ov}"),
+                    a.archive_path.display()
+                );
+            }
+        }
+        Commands::Cache {
+            status: _,
+            prune,
+            clear,
+        } => {
+            let paths = AppPaths::default_system();
+            if clear {
+                let (cnt, freed) = clear_all_caches(&paths)?;
+                println!("Cleared {cnt} cache(s), freed {} (overlay saves kept).", fmt_bytes(freed));
+            } else if prune {
+                let cfg = load_cache_config(&paths);
+                let (cnt, freed) = evict_lru_cache(&paths, &cfg, None)?;
+                println!("LRU pruned {cnt} cache(s), freed {}.", fmt_bytes(freed));
+            }
+            let st = cache_status(&paths);
+            println!(
+                "Cache usage : {} / {} ({} app(s) cached, {} running, max age {} day(s))",
+                fmt_bytes(st.total_bytes),
+                fmt_bytes(st.max_cache_bytes),
+                st.cached_apps,
+                st.active_apps,
+                st.max_age_days
+            );
         }
     }
     Ok(())

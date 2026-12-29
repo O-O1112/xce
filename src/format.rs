@@ -99,10 +99,30 @@ pub struct FileEntry {
     pub solid_offset: u64,
 }
 
+fn default_true() -> bool {
+    true
+}
+
+/// 隨點即解凍結 App 的啟動描述檔（選填，向後相容 v0.1–v0.3 封存檔）。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AppMeta {
+    pub id: String,
+    pub name: String,
+    pub entry_exe: String,
+    #[serde(default)]
+    pub default_args: Vec<String>,
+    #[serde(default)]
+    pub working_dir: String,
+    #[serde(default = "default_true")]
+    pub overlay_save: bool,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ArchiveIndex {
     pub created_with: String,
     pub entries: Vec<FileEntry>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub app: Option<AppMeta>,
 }
 
 impl ArchiveIndex {
@@ -110,6 +130,15 @@ impl ArchiveIndex {
         Self {
             created_with: format!("{APP_NAME} v{}", env!("CARGO_PKG_VERSION")),
             entries,
+            app: None,
+        }
+    }
+
+    pub fn with_app(entries: Vec<FileEntry>, app: Option<AppMeta>) -> Self {
+        Self {
+            created_with: format!("{APP_NAME} v{}", env!("CARGO_PKG_VERSION")),
+            entries,
+            app,
         }
     }
 }
