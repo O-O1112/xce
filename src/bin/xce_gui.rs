@@ -233,8 +233,179 @@ fn fluent_toggle(ui: &mut egui::Ui, p: FluentPalette, on: &mut bool, enabled: bo
     resp
 }
 
-/// Windows 11 Settings 風格的側邊導覽按鈕（含左側藍色圓角指示條）。
-fn nav_item(ui: &mut egui::Ui, p: FluentPalette, selected: bool, enabled: bool, glyph: &str, label: &str) -> bool {
+/// 手繪 Windows 11 原生風格 Fluent 滑桿（清晰軌道 + 藍色進度條 + 圓鈕 + 數值徽章）。
+fn fluent_slider(
+    ui: &mut egui::Ui,
+    p: FluentPalette,
+    value: &mut u64,
+    max: u64,
+    suffix: &str,
+    track_width: f32,
+    enabled: bool,
+) -> egui::Response {
+    let height = 24.0;
+    let badge_w = 52.0;
+    let desired = Vec2::new(track_width + 10.0 + badge_w, height);
+    let sense = if enabled {
+        Sense::click_and_drag()
+    } else {
+        Sense::hover()
+    };
+    let (rect, mut resp) = ui.allocate_exact_size(desired, sense);
+    let track_left = rect.left() + 8.0;
+    let track_right = rect.left() + track_width - 8.0;
+    let track_y = rect.center().y;
+
+    if enabled && (resp.clicked() || resp.dragged()) {
+        if let Some(pos) = resp.interact_pointer_pos() {
+            let t = ((pos.x - track_left) / (track_right - track_left).max(1.0)).clamp(0.0, 1.0);
+            let new_val = (t * max as f32).round() as u64;
+            if new_val != *value {
+                *value = new_val;
+                resp.mark_changed();
+            }
+        }
+    }
+
+    if ui.is_rect_visible(rect) {
+        let t = if max == 0 {
+            0.0
+        } else {
+            (*value as f32 / max as f32).clamp(0.0, 1.0)
+        };
+        let knob_x = egui::lerp(track_left..=track_right, t);
+        let rail_h = 4.0;
+        let rail_color = if p.is_dark {
+            Color32::from_rgb(112, 112, 112)
+        } else {
+            Color32::from_rgb(172, 172, 172)
+        };
+        let rail_rect = Rect::from_min_max(
+            egui::pos2(track_left, track_y - rail_h * 0.5),
+            egui::pos2(track_right, track_y + rail_h * 0.5),
+        );
+        ui.painter()
+            .rect_filled(rail_rect, CornerRadius::same(2), rail_color);
+
+        if knob_x > track_left {
+            let fill_rect = Rect::from_min_max(
+                egui::pos2(track_left, track_y - rail_h * 0.5),
+                egui::pos2(knob_x, track_y + rail_h * 0.5),
+            );
+            ui.painter()
+                .rect_filled(fill_rect, CornerRadius::same(2), p.accent);
+        }
+
+        let outer_r = if resp.hovered() && enabled { 9.0 } else { 8.0 };
+        let inner_r = if resp.dragged() {
+            3.8
+        } else if resp.hovered() && enabled {
+            5.5
+        } else {
+            4.5
+        };
+        let outer_bg = if p.is_dark {
+            Color32::from_rgb(69, 69, 69)
+        } else {
+            Color32::from_rgb(255, 255, 255)
+        };
+        let outer_stroke = Stroke::new(
+            1.0,
+            if p.is_dark {
+                Color32::from_rgb(130, 130, 130)
+            } else {
+                Color32::from_rgb(196, 196, 196)
+            },
+        );
+        let center = egui::pos2(knob_x, track_y);
+        ui.painter().circle(center, outer_r, outer_bg, outer_stroke);
+        ui.painter().circle_filled(center, inner_r, p.accent);
+
+        let badge_rect = Rect::from_center_size(
+            egui::pos2(rect.right() - badge_w * 0.5, track_y),
+            Vec2::new(badge_w, 22.0),
+        );
+        ui.painter().rect(
+            badge_rect,
+            CornerRadius::same(4),
+            p.subtle_bg,
+            Stroke::new(1.0, p.card_stroke),
+            StrokeKind::Inside,
+        );
+        ui.painter().text(
+            badge_rect.center(),
+            egui::Align2::CENTER_CENTER,
+            format!("{value}{suffix}"),
+            FontId::proportional(12.0),
+            p.text_primary,
+        );
+    }
+
+    resp
+}
+
+fn draw_nav_icon(painter: &egui::Painter, center: egui::Pos2, tab: Tab, color: Color32) {
+    let s = Stroke::new(1.35, color);
+    let cx = center.x;
+    let cy = center.y;
+    match tab {
+        Tab::Pack => {
+            // 封存箱 + 向下收納箭頭
+            let box_rect = Rect::from_center_size(egui::pos2(cx, cy + 1.0), Vec2::new(12.0, 10.0));
+            painter.rect_stroke(box_rect, CornerRadius::same(2), s, StrokeKind::Middle);
+            painter.line_segment([egui::pos2(cx, cy - 6.0), egui::pos2(cx, cy + 2.5)], s);
+            painter.line_segment([egui::pos2(cx - 2.6, cy), egui::pos2(cx, cy + 2.6)], s);
+            painter.line_segment([egui::pos2(cx + 2.6, cy), egui::pos2(cx, cy + 2.6)], s);
+        }
+        Tab::Unpack => {
+            // 托盤 + 向上釋放箭頭
+            painter.line_segment([egui::pos2(cx - 5.5, cy + 5.0), egui::pos2(cx + 5.5, cy + 5.0)], s);
+            painter.line_segment([egui::pos2(cx - 5.5, cy + 2.0), egui::pos2(cx - 5.5, cy + 5.0)], s);
+            painter.line_segment([egui::pos2(cx + 5.5, cy + 2.0), egui::pos2(cx + 5.5, cy + 5.0)], s);
+            painter.line_segment([egui::pos2(cx, cy + 2.0), egui::pos2(cx, cy - 5.5)], s);
+            painter.line_segment([egui::pos2(cx - 3.0, cy - 2.6), egui::pos2(cx, cy - 5.6)], s);
+            painter.line_segment([egui::pos2(cx + 3.0, cy - 2.6), egui::pos2(cx, cy - 5.6)], s);
+        }
+        Tab::Inspect => {
+            // 放大鏡
+            painter.circle_stroke(egui::pos2(cx - 1.2, cy - 1.2), 4.4, s);
+            painter.line_segment(
+                [egui::pos2(cx + 2.0, cy + 2.0), egui::pos2(cx + 5.6, cy + 5.6)],
+                s,
+            );
+        }
+        Tab::Repair => {
+            // 防護盾牌 + 十字
+            let pts = [
+                egui::pos2(cx, cy - 6.0),
+                egui::pos2(cx + 5.2, cy - 3.8),
+                egui::pos2(cx + 4.8, cy + 1.4),
+                egui::pos2(cx, cy + 6.0),
+                egui::pos2(cx - 4.8, cy + 1.4),
+                egui::pos2(cx - 5.2, cy - 3.8),
+            ];
+            for i in 0..pts.len() {
+                painter.line_segment([pts[i], pts[(i + 1) % pts.len()]], s);
+            }
+            painter.line_segment([egui::pos2(cx, cy - 2.5), egui::pos2(cx, cy + 2.3)], s);
+            painter.line_segment([egui::pos2(cx - 2.4, cy - 0.1), egui::pos2(cx + 2.4, cy - 0.1)], s);
+        }
+        Tab::Settings => {
+            // 雙水平滑桿設定圖示
+            painter.line_segment([egui::pos2(cx - 6.0, cy - 3.0), egui::pos2(cx + 6.0, cy - 3.0)], s);
+            painter.circle(egui::pos2(cx - 2.0, cy - 3.0), 2.1, p_knob_fill(color), s);
+            painter.line_segment([egui::pos2(cx - 6.0, cy + 3.0), egui::pos2(cx + 6.0, cy + 3.0)], s);
+            painter.circle(egui::pos2(cx + 2.2, cy + 3.0), 2.1, p_knob_fill(color), s);
+        }
+    }
+}
+
+fn p_knob_fill(c: Color32) -> Color32 {
+    c.gamma_multiply(0.18)
+}
+
+/// Windows 11 Settings 風格的側邊導覽按鈕（含左側藍色圓角指示條與幾何向量圖示）。
+fn nav_item(ui: &mut egui::Ui, p: FluentPalette, selected: bool, enabled: bool, tab: Tab, label: &str) -> bool {
     let desired = Vec2::new(ui.available_width(), 36.0);
     let sense = if enabled { Sense::click() } else { Sense::hover() };
     let (rect, resp) = ui.allocate_exact_size(desired, sense);
@@ -260,20 +431,26 @@ fn nav_item(ui: &mut egui::Ui, p: FluentPalette, selected: bool, enabled: bool, 
             ui.painter()
                 .rect_filled(pill, CornerRadius::same(2), p.accent);
         }
+        let icon_color = if selected {
+            p.accent
+        } else if resp.hovered() && enabled {
+            p.text_primary
+        } else {
+            p.text_secondary
+        };
         let text_color = if selected || (resp.hovered() && enabled) {
             p.text_primary
         } else {
             p.text_secondary
         };
-        ui.painter().text(
-            egui::pos2(rect.left() + 14.0, rect.center().y),
-            egui::Align2::LEFT_CENTER,
-            glyph,
-            FontId::proportional(13.5),
-            text_color,
+        draw_nav_icon(
+            ui.painter(),
+            egui::pos2(rect.left() + 20.0, rect.center().y),
+            tab,
+            icon_color,
         );
         ui.painter().text(
-            egui::pos2(rect.left() + 36.0, rect.center().y),
+            egui::pos2(rect.left() + 38.0, rect.center().y),
             egui::Align2::LEFT_CENTER,
             label,
             FontId::proportional(13.5),
@@ -282,6 +459,21 @@ fn nav_item(ui: &mut egui::Ui, p: FluentPalette, selected: bool, enabled: bool, 
     }
 
     resp.clicked() && enabled
+}
+
+fn mode_display_label(mode: Mode, lang: Lang) -> &'static str {
+    match (mode, lang) {
+        (Mode::Fast, Lang::ZhTw) => "極速 Fast",
+        (Mode::Balanced, Lang::ZhTw) => "平衡 Balanced",
+        (Mode::Extreme, Lang::ZhTw) => "極限 Extreme",
+        (Mode::Ultra, Lang::ZhTw) => "超極限 Ultra",
+        (Mode::Max, Lang::ZhTw) => "終極 Max",
+        (Mode::Fast, Lang::En) => "Fast",
+        (Mode::Balanced, Lang::En) => "Balanced",
+        (Mode::Extreme, Lang::En) => "Extreme",
+        (Mode::Ultra, Lang::En) => "Ultra",
+        (Mode::Max, Lang::En) => "Max",
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -312,7 +504,7 @@ struct PackResultView {
     solid_files: usize,
     recovery_pct: u8,
     elapsed: f64,
-    mode_label: String,
+    mode: Mode,
     codecs: String,
 }
 
@@ -583,9 +775,9 @@ impl XceGuiApp {
         let lang = self.lang;
         let (tx, rx) = mpsc::channel();
         self.busy_label = Some(if lang == Lang::ZhTw {
-            format!("正在以 {} 模式壓縮（{threads} 執行緒）", mode.label())
+            format!("正在以「{}」模式壓縮（{threads} 執行緒）", mode_display_label(mode, lang))
         } else {
-            format!("Compressing with {} ({threads} threads)", mode.label())
+            format!("Compressing with {} ({threads} threads)", mode_display_label(mode, lang))
         });
         self.busy_started = Some(Instant::now());
         self.pack_result = None;
@@ -606,7 +798,7 @@ impl XceGuiApp {
                     solid_files: stats.solid_files,
                     recovery_pct: stats.recovery_percent,
                     elapsed: stats.elapsed_secs,
-                    mode_label: mode.label().to_string(),
+                    mode,
                     codecs: stats
                         .codec_counts
                         .iter()
@@ -875,15 +1067,21 @@ impl XceGuiApp {
             });
             if self.pack_mode == Mode::Max {
                 ui.add_space(8.0);
+                let busy = self.is_busy();
                 ui.horizontal(|ui| {
                     ui.label(
                         RichText::new(l.t("時間預算（0 秒 = 自動壓到極限點停止）：", "Max time budget (0 = auto-stop at limit):"))
                             .size(12.5)
                             .color(p.text_secondary),
                     );
-                    ui.add_enabled(
-                        !self.is_busy(),
-                        egui::Slider::new(&mut self.pack_time_budget, 0..=3600).suffix(" s"),
+                    fluent_slider(
+                        ui,
+                        p,
+                        &mut self.pack_time_budget,
+                        3600,
+                        " s",
+                        220.0,
+                        !busy,
                     );
                 });
             }
@@ -931,10 +1129,10 @@ impl XceGuiApp {
                     ui.label(RichText::new(l.t("於檔尾附掛修復校驗資料，未來損壞可用修復頁救回（0% = 關閉）。", "Adds parity data to repair corrupted bytes later (0% = off).")).size(12.0).color(p.text_secondary));
                 });
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    ui.add_enabled(
-                        !self.is_busy(),
-                        egui::Slider::new(&mut self.pack_recovery, 0..=50).suffix("%"),
-                    );
+                    let mut rec = self.pack_recovery as u64;
+                    if fluent_slider(ui, p, &mut rec, 50, "%", 180.0, !self.is_busy()).changed() {
+                        self.pack_recovery = rec as u8;
+                    }
                 });
             });
         });
@@ -961,10 +1159,10 @@ impl XceGuiApp {
                 } else {
                     res.archive_bytes as f64 / res.raw_bytes as f64 * 100.0
                 };
+                let mode_txt = mode_display_label(res.mode, l);
                 let summary = if l == Lang::ZhTw {
                     format!(
-                        "[{}] {}  ->  {}（壓縮率 {ratio:.2}%，資料 {}）  |  {:.2} 秒  |  {}",
-                        res.mode_label,
+                        "[{mode_txt}] {}  ->  {}（壓縮率 {ratio:.2}%，資料 {}）  |  {:.2} 秒  |  贏家策略：{}",
                         fmt_bytes(res.raw_bytes),
                         fmt_bytes(res.archive_bytes),
                         fmt_bytes(res.comp_bytes),
@@ -973,8 +1171,7 @@ impl XceGuiApp {
                     )
                 } else {
                     format!(
-                        "[{}] {}  ->  {} ({ratio:.2}%, payload {})  |  {:.2} s  |  {}",
-                        res.mode_label,
+                        "[{mode_txt}] {}  ->  {} ({ratio:.2}%, payload {})  |  {:.2} s  |  Winner: {}",
                         fmt_bytes(res.raw_bytes),
                         fmt_bytes(res.archive_bytes),
                         fmt_bytes(res.comp_bytes),
@@ -1387,27 +1584,27 @@ impl eframe::App for XceGuiApp {
                 ui.add_space(16.0);
 
                 let enabled = !self.is_busy();
-                if nav_item(ui, p, self.tab == Tab::Pack, enabled, "+", l.t("壓縮", "Pack")) {
+                if nav_item(ui, p, self.tab == Tab::Pack, enabled, Tab::Pack, l.t("壓縮", "Pack")) {
                     self.tab = Tab::Pack;
                     self.banner = None;
                 }
                 ui.add_space(2.0);
-                if nav_item(ui, p, self.tab == Tab::Unpack, enabled, "v", l.t("解壓縮", "Unpack")) {
+                if nav_item(ui, p, self.tab == Tab::Unpack, enabled, Tab::Unpack, l.t("解壓縮", "Unpack")) {
                     self.tab = Tab::Unpack;
                     self.banner = None;
                 }
                 ui.add_space(2.0);
-                if nav_item(ui, p, self.tab == Tab::Inspect, enabled, "#", l.t("檢視 / 驗證", "Inspect")) {
+                if nav_item(ui, p, self.tab == Tab::Inspect, enabled, Tab::Inspect, l.t("檢視 / 驗證", "Inspect")) {
                     self.tab = Tab::Inspect;
                     self.banner = None;
                 }
                 ui.add_space(2.0);
-                if nav_item(ui, p, self.tab == Tab::Repair, enabled, "*", l.t("修復", "Repair")) {
+                if nav_item(ui, p, self.tab == Tab::Repair, enabled, Tab::Repair, l.t("修復", "Repair")) {
                     self.tab = Tab::Repair;
                     self.banner = None;
                 }
                 ui.add_space(2.0);
-                if nav_item(ui, p, self.tab == Tab::Settings, enabled, "@", l.t("設定", "Settings")) {
+                if nav_item(ui, p, self.tab == Tab::Settings, enabled, Tab::Settings, l.t("設定", "Settings")) {
                     self.tab = Tab::Settings;
                     self.assoc_status = assoc::status();
                     self.banner = None;
