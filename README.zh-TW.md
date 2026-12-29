@@ -1,11 +1,73 @@
-# XCE — 極限自適應壓縮引擎
+<p align="center">
+  <img src="docs/assets/hero-banner.svg" alt="XCE — 極限自適應壓縮引擎" width="100%" />
+</p>
 
-[English README](README.md)
+<p align="center">
+  <a href="https://github.com/O-O1112/xce/releases"><img src="https://img.shields.io/github/v/release/O-O1112/xce?color=0ea5e9&label=Release" alt="Release" /></a>
+  <img src="https://img.shields.io/badge/Core-100%25%20Pure%20Rust-f97316" alt="Pure Rust" />
+  <img src="https://img.shields.io/badge/Platform-Windows%20%7C%20Linux%20%7C%20macOS-334155" alt="Platforms" />
+  <img src="https://img.shields.io/badge/GUI-Win11%20Fluent%20%2B%20%E7%B9%81%E4%B8%AD-22c55e" alt="GUI" />
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-64748b" alt="MIT License" /></a>
+</p>
 
-以 **100% 純 Rust** 打造的跨平台無損自適應壓縮工具，同時提供 **Windows 11 Fluent 桌面 UI 版（`xce-gui`）** 與 **CLI 命令列版（`xce`）**，兩者皆共用**繁體中文／English 即時切換**偏好（預設繁體中文）。
+<p align="center">
+  <a href="README.md">English README</a> · <strong>繁體中文</strong>
+</p>
+
+以 **100% 純 Rust** 打造的跨平台無損自適應壓縮工具，同時提供 **Windows 11 Fluent 桌面 UI 版（`xce-gui`）** 與 **CLI 命令列版（`xce`）**，兩者共用**繁體中文／English 即時切換**偏好（預設繁體中文）。
+
+## 系統架構與管線總覽
+
+<p align="center">
+  <img src="docs/assets/xce-architecture.svg" alt="XCE 自適應無損壓縮管線" width="100%" />
+</p>
+
+## 實測數據與圖表
+
+> 以下皆為本機 **Release 正式建置**實測結果（`Ryzen 7 5800H`、16 執行緒、15.3 GB RAM），所有封存檔皆通過 **100% 位元級無損驗證**（`BLAKE3` / `SHA-256`）。
+
+### 1. Hutter Prize `enwik9`（1.00 GB 英文維基百科 XML）
+
+<p align="center">
+  <img src="docs/assets/benchmark-enwik9.svg" alt="enwik9 1.00 GB 壓縮對比圖表" width="100%" />
+</p>
+
+| 引擎 / 模式 | 壓後大小 | 壓縮率 | 壓縮耗時 | 處理速度 | 較官方 ZIP 差距 |
+| :--- | :---: | :---: | :---: | :---: | :---: |
+| 官方 `enwik9.zip`（ZIP） | `322.59 MB` | `32.26%` | — | — | 基準線 |
+| **`XCE Fast`**（`Zstd-3`） | **`320.58 MB`** | **`32.06%`** | **`9.95 秒`** | **`100.5 MB/s`** | `-2.01 MB` |
+| **`XCE Balanced`**（`Zstd-9`） | **`295.04 MB`** | **`29.50%`** | **`33.75 秒`** | **`29.6 MB/s`** | `-27.55 MB` |
+| **`XCE Ultra`**（多區塊並行 ×4 `LZMA2-9e`） | **`219.76 MB`** | **`21.98%`** | **`265.42 秒`** | **`3.8 MB/s`** | **`-102.83 MB`（再小 `31.9%`）** |
+
+*`XCE Ultra` 全檔 `BLAKE3` 完整性驗證僅需 **`10.53 秒`**（`95.0 MB/s`）。*
+
+### 2. 真實檔案壓縮率總覽
+
+<p align="center">
+  <img src="docs/assets/benchmark-real-world.svg" alt="XCE 真實檔案壓縮率長條圖" width="100%" />
+</p>
+
+| 測試檔案 / 資料集 | 原始大小 | 壓後大小 | 壓縮率 | 模式 / 獲勝策略 | 耗時 | 驗證狀態 |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: |
+| **`agent-bento.exe`** | `9.31 MB` | **`1.76 MB`** | **`18.96%`（`5.29×`）** | `Max`（`lzma2+bcj2`） | `27.27 秒` | BLAKE3 通過 |
+| **`cloudtime.exe`** | `12.96 MB` | **`2.85 MB`** | **`22.02%`（`4.55×`）** | `Ultra`（`lzma2+bcj2`） | **`5.81 秒`** | SHA-256 通過 |
+| **`astrobox-creator-console.exe`** | `26.62 MB` | **`11.85 MB`** | **`44.51%`（`2.25×`）** | `Ultra`（`lzma2+bcj2`） | **`12.83 秒`** | SHA-256 通過 |
+| **`xce/src/`**（19 個 Rust 檔，一般） | `242.77 KB` | `63.87 KB` | `26.31%` | `Ultra` | `0.13 秒` | BLAKE3 通過 |
+| **`xce/src/`**（19 個 Rust 檔，`--solid`） | `242.77 KB` | **`46.60 KB`** | **`19.20%`（額外省 `27.0%`）** | `Ultra --solid` | `0.13 秒` | BLAKE3 通過 |
+| **`sample.jpg`**（無損 JPEG 重編碼） | `10.73 KB` | **`7.74 KB` payload** | **`72.13%`（無損省 `27.9%`）** | `lepton_jpeg` | `0.01 秒` | SHA-256 通過 |
+| **JSONL 日誌**（列式合成資料） | — | — | **`3.88%`** *（ZIP：`8.49%`）* | `JCL1` + `Zstd` | 編碼 `157.3 MB/s` | 位元一致 |
+
+### 3. 版本演進與加速幅度
+
+| 測試項目 | 早期單核排隊基準 | 並行競速版 | 智慧分派版（現行） | 總加速倍數 |
+| :--- | :---: | :---: | :---: | :---: |
+| **`cloudtime.exe`**（`Ultra`，`2.85 MB`） | `42.98 秒` | `8.89 秒` | **`5.81 秒`** | **`7.4×` 加速** |
+| **`astrobox-creator-console.exe`**（`Ultra`，`11.85 MB`） | `75.06 秒` | — | **`12.83 秒`** | **`5.85×` 加速** |
+| **JSONL 列式編碼速度** | `36.0 MB/s` | — | **`157.3 MB/s`** | **`4.37×` 加速** |
+| **JSONL 列式解碼速度** | `401.2 MB/s` | — | **`572.5 MB/s`** | **`1.43×` 加速** |
 
 ## 雙版本說明
-- **`xce-gui.exe`（桌面 UI 版）**：免裝 Node / WebView2 / Electron；原生 `Segoe UI` + `Microsoft JhengHei` 字型、深淺色切換、拖拉檔案、5 段強度選擇、Solid / 去重 / Reed-Solomon 恢復記錄開關、即時結果卡片與一鍵 `.xce` 全域關聯設定。
+- **`xce-gui.exe`（桌面 UI 版）**：免裝 Node / WebView2 / Electron；原生 `Segoe UI` + `Microsoft JhengHei` 字型、深淺色切換、手繪 Fluent 滑桿與側邊向量圖示、拖拉檔案、5 段強度選擇、Solid / 去重 / Reed-Solomon 恢復記錄開關、即時結果卡片與一鍵 `.xce` 全域關聯設定。
 - **`xce.exe`（CLI 命令列版）**：支援腳本化指令、`--stream` 串流管線、`--bandwidth <MB/s>` 自動選檔位；無參數啟動則進入雙語互動式檔案總管選單（`[6]` 切換語言並與桌面版同步）。
 
 ## 核心壓縮引擎（100% 位元級無損）
@@ -18,21 +80,10 @@
 - **5 段壓縮強度**：`Fast` (`Zstd-3`)、`Balanced` (`Zstd-9`)、`Extreme` (`Zstd-19`)、**`Ultra`（多區塊並行 `LZMA2-9e` / `BCJ2`）**、**`Max`（迭代多層壓榨 + PAQ8 核心級 12 模型 Context Mixing + `BCJ3`，達極限點自動收斂停止）**。
 - **安全與抗損**：**FastCDC** 內容去重、**Reed-Solomon** 恢復記錄（`--recovery 1..50` + `repair`）、全區塊 **BLAKE3** 校驗與 Zip Slip 防護。
 
-## 本機實測亮點
-- **`enwik9`（1.00 GB 英文維基百科 XML）**：
-  - 官方 `enwik9.zip`：`322.59 MB`（`32.26%`）
-  - `XCE Fast`：**`320.58 MB`（`32.06%`）**（`9.95 s`，`100.5 MB/s`）
-  - `XCE Balanced`：**`295.04 MB`（`29.50%`）**（`33.75 s`）
-  - **`XCE Ultra`（多區塊並行 ×4）**：**`219.76 MB`（`21.98%`）**（`265.42 s`，比 ZIP 小 **`102.83 MB`**！）
-- `cloudtime.exe`（`12.96 MB`）→ **`2.85 MB`（`22.02%`，`5.81 s`）**
-- `astrobox-creator-console.exe`（`26.62 MB`）→ **`11.85 MB`（`44.51%`，`12.83 s`）**
-- `xce/src/`（19 個 Rust 檔，`242.77 KB`）→ 一般 `63.87 KB` vs **`--solid` `46.60 KB`（`19.20%`，再省 `27.0%`）**
-- `sample.jpg`（`10.73 KB`）→ **`7.74 KB` payload（無損省 `27.9%`）**
-
 ## 常用 CLI 指令
 
 ```powershell
-# 啟動互動式選單
+# 啟動雙語互動式選單
 xce
 
 # 封存資料夾（Solid + Ultra + 10% 恢復記錄）

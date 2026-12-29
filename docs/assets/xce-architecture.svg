@@ -1,0 +1,74 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 920 265" width="920" height="265" role="img" aria-label="XCE Adaptive Lossless Pipeline Architecture">
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M0 1 L10 5 L0 9 z" fill="#60cdff"/>
+    </marker>
+  </defs>
+
+  <rect width="920" height="265" rx="14" fill="#141923" stroke="#2a3446" stroke-width="1.5"/>
+  <text x="32" y="38" font-family="Segoe UI, Arial, sans-serif" font-size="18" font-weight="700" fill="#f8fafc">XCE Adaptive Lossless Pipeline</text>
+  <text x="32" y="57" font-family="Segoe UI, Arial, sans-serif" font-size="12" fill="#94a3b8">Smart per-file routing + cross-file optimization + cryptographic integrity &amp; error recovery</text>
+
+  <!-- Step 1: Input -->
+  <g transform="translate(30, 96)">
+    <rect width="128" height="106" rx="10" fill="#1e293b" stroke="#3b82f6" stroke-width="1.4"/>
+    <text x="64" y="30" text-anchor="middle" font-family="Segoe UI, Arial, sans-serif" font-size="13" font-weight="700" fill="#93c5fd">1. Input</text>
+    <text x="64" y="54" text-anchor="middle" font-family="Segoe UI, Arial, sans-serif" font-size="11.5" fill="#cbd5e1">Files / Folders</text>
+    <text x="64" y="72" text-anchor="middle" font-family="Segoe UI, Arial, sans-serif" font-size="11.5" fill="#cbd5e1">stdin --stream</text>
+    <text x="64" y="92" text-anchor="middle" font-family="Segoe UI, Arial, sans-serif" font-size="10.5" fill="#64748b">FastCDC Dedup</text>
+  </g>
+
+  <line x1="158" y1="149" x2="190" y2="149" stroke="#60cdff" stroke-width="2" marker-end="url(#arrow)"/>
+
+  <!-- Step 2: Smart Classifier -->
+  <g transform="translate(194, 82)">
+    <rect width="174" height="134" rx="10" fill="#1e293b" stroke="#38bdf8" stroke-width="1.4"/>
+    <text x="87" y="25" text-anchor="middle" font-family="Segoe UI, Arial, sans-serif" font-size="13" font-weight="700" fill="#7dd3fc">2. Smart Routing</text>
+    <g font-family="Segoe UI, Arial, sans-serif" font-size="10.8" fill="#cbd5e1" text-anchor="middle">
+      <rect x="12" y="36" width="72" height="22" rx="4" fill="#0f172a"/><text x="48" y="51">JPEG</text>
+      <rect x="90" y="36" width="72" height="22" rx="4" fill="#0f172a"/><text x="126" y="51">JSONL</text>
+      <rect x="12" y="64" width="72" height="22" rx="4" fill="#0f172a"/><text x="48" y="79">CSV/TSV</text>
+      <rect x="90" y="64" width="72" height="22" rx="4" fill="#0f172a"/><text x="126" y="79">WAV/BMP</text>
+      <rect x="12" y="92" width="72" height="22" rx="4" fill="#0f172a"/><text x="48" y="107">x86 EXE</text>
+      <rect x="90" y="92" width="72" height="22" rx="4" fill="#0f172a"/><text x="126" y="107">General</text>
+    </g>
+  </g>
+
+  <line x1="368" y1="149" x2="400" y2="149" stroke="#60cdff" stroke-width="2" marker-end="url(#arrow)"/>
+
+  <!-- Step 3: Codecs -->
+  <g transform="translate(404, 82)">
+    <rect width="196" height="134" rx="10" fill="#1e293b" stroke="#22c55e" stroke-width="1.4"/>
+    <text x="98" y="25" text-anchor="middle" font-family="Segoe UI, Arial, sans-serif" font-size="13" font-weight="700" fill="#4ade80">3. Lossless Engines</text>
+    <g font-family="Segoe UI, Arial, sans-serif" font-size="11" fill="#cbd5e1" text-anchor="middle">
+      <text x="98" y="49">lepton_jpeg · JCL1 · CSV1 · RMD1</text>
+      <text x="98" y="69">BCJ2 / BCJ3 · Precomp (zlib/gz)</text>
+      <text x="98" y="89">Zstd-3 / 9 / 19 / 22-LDM</text>
+      <text x="98" y="109">Parallel LZMA2-9e (Ultra)</text>
+      <text x="98" y="125" font-size="10.2" fill="#86efac">PAQ8 12-model CM + Iter (Max)</text>
+    </g>
+  </g>
+
+  <line x1="600" y1="149" x2="632" y2="149" stroke="#60cdff" stroke-width="2" marker-end="url(#arrow)"/>
+
+  <!-- Step 4: Integrity -->
+  <g transform="translate(636, 96)">
+    <rect width="136" height="106" rx="10" fill="#1e293b" stroke="#f59e0b" stroke-width="1.4"/>
+    <text x="68" y="30" text-anchor="middle" font-family="Segoe UI, Arial, sans-serif" font-size="13" font-weight="700" fill="#fcd34d">4. Protection</text>
+    <text x="68" y="54" text-anchor="middle" font-family="Segoe UI, Arial, sans-serif" font-size="11.5" fill="#cbd5e1">BLAKE3 / chunk</text>
+    <text x="68" y="72" text-anchor="middle" font-family="Segoe UI, Arial, sans-serif" font-size="11.5" fill="#cbd5e1">Solid Block Cache</text>
+    <text x="68" y="92" text-anchor="middle" font-family="Segoe UI, Arial, sans-serif" font-size="10.5" fill="#facc15">Reed-Solomon REC!</text>
+  </g>
+
+  <line x1="772" y1="149" x2="800" y2="149" stroke="#60cdff" stroke-width="2" marker-end="url(#arrow)"/>
+
+  <!-- Step 5: Output -->
+  <g transform="translate(804, 108)">
+    <rect width="88" height="82" rx="10" fill="#0ea5e9" fill-opacity="0.18" stroke="#60cdff" stroke-width="1.6"/>
+    <text x="44" y="36" text-anchor="middle" font-family="Segoe UI, Arial, sans-serif" font-size="16" font-weight="800" fill="#60cdff">.xce</text>
+    <text x="44" y="56" text-anchor="middle" font-family="Segoe UI, Arial, sans-serif" font-size="10.5" fill="#e2e8f0">Portable</text>
+    <text x="44" y="71" text-anchor="middle" font-family="Segoe UI, Arial, sans-serif" font-size="10.5" fill="#94a3b8">v1 Format</text>
+  </g>
+
+  <text x="32" y="246" font-family="Segoe UI, Arial, sans-serif" font-size="11" fill="#64748b">Zero external binary dependencies · Optional --solid groups similar files by (class, extension, size) · Zip Slip safe extraction</text>
+</svg>

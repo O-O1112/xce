@@ -1,0 +1,55 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 980 340" width="980" height="340" role="img" aria-label="enwik9 1.00 GB Compression Benchmark">
+  <rect width="980" height="340" rx="14" fill="#141923" stroke="#2a3446" stroke-width="1.5"/>
+
+  <text x="32" y="40" font-family="Segoe UI, Arial, sans-serif" font-size="19" font-weight="700" fill="#f8fafc">enwik9 Benchmark — 1.00 GB English Wikipedia XML</text>
+  <text x="32" y="61" font-family="Segoe UI, Arial, sans-serif" font-size="12.5" fill="#94a3b8">Lower size is better · Local release build · Ryzen 7 5800H (16T) · 100% bit-exact lossless (BLAKE3 verified)</text>
+
+  <!-- Vertical Grid Lines (origin x=240, max bar width=490 for 1000 MB -> wait scale to 400 MB for crystal clarity!) -->
+  <!-- Let's scale bars to 0..350 MB over x=240..710 (width=470 px => 1.3428 px/MB) -->
+  <g stroke="#243044" stroke-width="1" stroke-dasharray="3,4" font-family="Segoe UI, Arial, sans-serif" font-size="11" fill="#64748b">
+    <line x1="240" y1="88" x2="240" y2="278"/>
+    <text x="240" y="297" text-anchor="middle" stroke="none">0 MB</text>
+
+    <line x1="374.3" y1="88" x2="374.3" y2="278"/>
+    <text x="374.3" y="297" text-anchor="middle" stroke="none">100 MB</text>
+
+    <line x1="508.6" y1="88" x2="508.6" y2="278"/>
+    <text x="508.6" y="297" text-anchor="middle" stroke="none">200 MB</text>
+
+    <line x1="642.9" y1="88" x2="642.9" y2="278"/>
+    <text x="642.9" y="297" text-anchor="middle" stroke="none">300 MB</text>
+
+    <line x1="710" y1="88" x2="710" y2="278"/>
+    <text x="710" y="297" text-anchor="middle" stroke="none">350 MB</text>
+  </g>
+
+  <!-- Row 1: Official enwik9.zip = 322.59 MB -> 433.2 px -->
+  <g font-family="Segoe UI, Arial, sans-serif">
+    <text x="224" y="121" text-anchor="end" font-size="13" font-weight="600" fill="#cbd5e1">Official enwik9.zip</text>
+    <rect x="240" y="102" width="433.2" height="28" rx="6" fill="#64748b"/>
+    <text x="684" y="121" font-size="12.5" font-weight="600" fill="#cbd5e1">322.59 MB  (32.26%)  ·  baseline</text>
+  </g>
+
+  <!-- Row 2: XCE Fast (Zstd-3) = 320.58 MB -> 430.5 px -->
+  <g font-family="Segoe UI, Arial, sans-serif">
+    <text x="224" y="169" text-anchor="end" font-size="13" font-weight="600" fill="#e2e8f0">XCE Fast (Zstd-3)</text>
+    <rect x="240" y="150" width="430.5" height="28" rx="6" fill="#38bdf8"/>
+    <text x="681" y="169" font-size="12.5" font-weight="600" fill="#7dd3fc">320.58 MB  (32.06%)  ·  9.95 s (100.5 MB/s)</text>
+  </g>
+
+  <!-- Row 3: XCE Balanced (Zstd-9) = 295.04 MB -> 396.2 px -->
+  <g font-family="Segoe UI, Arial, sans-serif">
+    <text x="224" y="217" text-anchor="end" font-size="13" font-weight="600" fill="#e2e8f0">XCE Balanced (Zstd-9)</text>
+    <rect x="240" y="198" width="396.2" height="28" rx="6" fill="#0ea5e9"/>
+    <text x="647" y="217" font-size="12.5" font-weight="600" fill="#7dd3fc">295.04 MB  (29.50%)  ·  33.75 s (29.6 MB/s)</text>
+  </g>
+
+  <!-- Row 4: XCE Ultra (Parallel x4 LZMA2-9e) = 219.76 MB -> 295.1 px -->
+  <g font-family="Segoe UI, Arial, sans-serif">
+    <text x="224" y="265" text-anchor="end" font-size="13" font-weight="700" fill="#f8fafc">XCE Ultra (Parallel ×4)</text>
+    <rect x="240" y="246" width="295.1" height="28" rx="6" fill="#22c55e"/>
+    <text x="546" y="265" font-size="12.5" font-weight="700" fill="#4ade80">219.76 MB  (21.98%)  ·  265.42 s (-102.83 MB vs ZIP)</text>
+  </g>
+
+  <text x="32" y="322" font-family="Segoe UI, Arial, sans-serif" font-size="11" fill="#64748b">Source corpus: 1,000,000,000 bytes (Hutter Prize enwik9)  ·  XCE Ultra BLAKE3 verify time: 10.53 s (95.0 MB/s)</text>
+</svg>
