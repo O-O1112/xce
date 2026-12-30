@@ -3,9 +3,9 @@ use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use xce::app_freezer::{
-    app_runtime_state, cache_status, clear_app_cache, evict_lru_cache, freeze_app,
-    has_overlay_data, prepare_app_cache, save_cache_config, sync_overlay_and_prune, AppPaths,
-    AppRuntimeState, CacheConfig, FreezeOptions,
+    app_runtime_state, cache_status, clear_app_cache, evict_lru_cache, find_external_conflicts,
+    freeze_app, has_active_process_in_dir, has_overlay_data, prepare_app_cache, save_cache_config,
+    sync_overlay_and_prune, AppPaths, AppRuntimeState, CacheConfig, FreezeOptions,
 };
 use xce::codec_zstd::Mode;
 use xce::{list_archive, verify_archive};
@@ -99,6 +99,32 @@ fn app_freezer_overlay_and_cold_restore() {
     assert!(warm3);
 
     let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn external_conflict_and_cache_process_tracking() {
+    let cache_dir = PathBuf::from(r"C:\Users\demo\AppData\Local\xce\run_cache\gemini-123");
+    let running = vec![
+        r"C:\Users\demo\AppData\Local\Google\Gemini\app-1.29.3\GeminiAppLauncher.exe".to_string(),
+        r"C:\Users\demo\AppData\Local\xce\run_cache\gemini-123\Gemini\app-1.29.3\Gemini.exe".to_string(),
+        r"C:\Windows\System32\cmd.exe".to_string(),
+    ];
+    let candidates = vec![
+        "Gemini.exe".to_string(),
+        "GeminiAppLauncher.exe".to_string(),
+        "cmd.exe".to_string(),
+    ];
+
+    let conflicts = find_external_conflicts(&running, &cache_dir, &candidates);
+    assert_eq!(conflicts.len(), 1);
+    assert!(conflicts[0].contains("GeminiAppLauncher.exe"));
+
+    // 確認不會誤判快取內的自己
+    assert!(has_active_process_in_dir(&running, &cache_dir));
+    assert!(!has_active_process_in_dir(
+        &[r"C:\Users\demo\AppData\Local\Google\Gemini\Gemini.exe".to_string()],
+        &cache_dir
+    ));
 }
 
 #[test]

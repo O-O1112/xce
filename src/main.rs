@@ -8,8 +8,8 @@ use clap::{Parser, Subcommand};
 
 use xce::app_freezer::{
     self, app_runtime_state, cache_status, clear_all_caches, evict_lru_cache, freeze_app,
-    has_overlay_data, load_cache_config, load_registry, run_app, AppPaths, AppRuntimeState,
-    FreezeOptions,
+    has_overlay_data, load_cache_config, load_registry, run_app_with_options, AppPaths,
+    AppRuntimeState, FreezeOptions,
 };
 use xce::codec_zstd::{auto_mode_for_bandwidth, default_threads, Mode};
 use xce::constants::{APP_NAME, DEFAULT_EXT};
@@ -144,6 +144,9 @@ enum Commands {
         /// Immediately delete runtime cache after the app exits (overlay saves are kept)
         #[arg(long, default_value_t = false)]
         clean_on_exit: bool,
+        /// Ignore external same-name process conflict check
+        #[arg(long, default_value_t = false)]
+        force: bool,
         /// Extra arguments forwarded to the app after `--`
         #[arg(last = true)]
         args: Vec<String>,
@@ -471,10 +474,11 @@ fn main() -> Result<()> {
         Commands::Run {
             archive,
             clean_on_exit,
+            force,
             args,
         } => {
             let paths = AppPaths::default_system();
-            let (code, warm) = run_app(&paths, &archive, &args, clean_on_exit, true)?;
+            let (code, warm) = run_app_with_options(&paths, &archive, &args, clean_on_exit, force, true)?;
             println!(
                 "App exited with code {code} ({} launch).",
                 if warm { "warm cache" } else { "cold unpack" }

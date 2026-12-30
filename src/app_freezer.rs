@@ -590,6 +590,157 @@ pub fn prepare_app_cache(
     Ok((cache_dir, meta, warm))
 }
 
+fn normalize_path_cmp(s: &str) -> String {
+    let norm = s.replace('\\', "/");
+    #[cfg(target_os = "windows")]
+    {
+        norm.to_ascii_lowercase()
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        norm
+    }
+}
+
+fn dir_prefix_cmp(dir: &Path) -> String {
+    let mut p = normalize_path_cmp(&dir.to_string_lossy());
+    if !p.ends_with('/') {
+        p.push('/');
+    }
+    p
+}
+
+fn is_generic_exe_name(lower_name: &str) -> bool {
+    matches!(
+        lower_name,
+        "cmd.exe"
+            | "powershell.exe"
+            | "pwsh.exe"
+            | "conhost.exe"
+            | "explorer.exe"
+            | "uninstall.exe"
+            | "update.exe"
+            | "updater.exe"
+            | "crashpad_handler.exe"
+            | "python.exe"
+            | "pythonw.exe"
+            | "node.exe"
+            | "java.exe"
+            | "javaw.exe"
+            | "sh"
+            | "bash"
+            | "python"
+            | "python3"
+            | "node"
+    )
+}
+
+/// 檢查系統上是否有同名執行檔正從「本次快取目錄以外」的路徑執行（避免單實例鎖打架造成游標狂閃）。
+pub fn find_external_conflicts(
+    running_paths: &[String],
+    cache_dir: &Path,
+    candidate_exe_names: &[String],
+) -> Vec<String> {
+    let prefix = dir_prefix_cmp(cache_dir);
+    let wanted: BTreeSet<String> = candidate_exe_names
+        .iter()
+        .map(|s| {
+            #[cfg(target_os = "windows")]
+            {
+                s.to_ascii_lowercase()
+            }
+            #[cfg(not(target_os = "windows"))]
+            {
+                s.clone()
+            }
+        })
+        .filter(|s| !s.is_empty() && !is_generic_exe_name(s))
+        .collect();
+
+    if wanted.is_empty() {
+        return Vec::new();
+    }
+
+    let mut hits = BTreeSet::new();
+    for raw in running_paths {
+        let norm = normalize_path_cmp(raw);
+        if norm.starts_with(&prefix) {
+            continue;
+        }
+        let base = norm.rsplit('/').next().unwrap_or("");
+        if wanted.contains(base) {
+            hits.insert(raw.clone());
+        }
+    }
+    hits.into_iter().collect()
+}
+
+/// 檢查是否仍有任何存活程序位於指定的快取目錄內（處理 Squirrel / Electron 跳板殼提早退出）。
+pub fn has_active_process_in_dir(running_paths: &[String], cache_dir: &Path) -> bool {
+    let prefix = dir_prefix_cmp(cache_dir);
+    running_paths
+        .iter()
+        .any(|raw| normalize_path_cmp(raw).starts_with(&prefix))
+}
+
+#[cfg(target_os = "windows")]
+fn list_running_executable_paths() -> Vec<String> {
+    let out = Command::new("powershell.exe")
+        .args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            "Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object { $_.ExecutablePath } | ForEach-Object { $_.ExecutablePath }",
+        ])
+        .output();
+    match out {
+        Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout)
+            .lines()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToOwned::to_owned)
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn list_running_executable_paths() -> Vec<String> {
+    let mut out = Vec::new();
+    if let Ok(rd) = fs::read_dir("/proc") {
+        for entry in rd.flatten() {
+            let name = entry.file_name();
+            if name.to_string_lossy().chars().all(|c| c.is_ascii_digit()) {
+                if let Ok(p) = fs::read_link(entry.path().join("exe")) {
+                    out.push(p.to_string_lossy().to_string());
+                }
+            }
+        }
+    }
+    out
+}
+
+#[cfg(not(any(target_os = "windows", target_os = "linux")))]
+fn list_running_executable_paths() -> Vec<String> {
+    Vec::new()
+}
+
+fn collect_archive_exe_names(index: &ArchiveIndex, entry_exe: &str) -> Vec<String> {
+    let mut names = BTreeSet::new();
+    if let Some(b) = Path::new(entry_exe).file_name().and_then(|s| s.to_str()) {
+        names.insert(b.to_string());
+    }
+    for e in &index.entries {
+        if let Some(b) = Path::new(&e.rel_path).file_name().and_then(|s| s.to_str()) {
+            #[cfg(target_os = "windows")]
+            if b.to_ascii_lowercase().ends_with(".exe") && !b.to_ascii_lowercase().contains("unins") {
+                names.insert(b.to_string());
+            }
+        }
+    }
+    names.into_iter().collect()
+}
+
 /// 啟動已冷凍的 `.xce` App，結束後保存 Overlay 差異並執行 LRU 快取回收。
 pub fn run_app(
     paths: &AppPaths,
@@ -598,6 +749,35 @@ pub fn run_app(
     clean_on_exit: bool,
     show_progress: bool,
 ) -> Result<(i32, bool)> {
+    run_app_with_options(paths, archive_path, extra_args, clean_on_exit, false, show_progress)
+}
+
+/// 支援 `--force` 略過外部同名程序衝突防呆的完整啟動介面。
+pub fn run_app_with_options(
+    paths: &AppPaths,
+    archive_path: &Path,
+    extra_args: &[String],
+    clean_on_exit: bool,
+    force: bool,
+    show_progress: bool,
+) -> Result<(i32, bool)> {
+    // 啟動前衝突檢查：在花時間冷解壓前先攔截，避免單實例鎖打架造成游標沙漏狂閃
+    if !force {
+        let index = list_archive(archive_path)?;
+        if let Some(meta) = &index.app {
+            let cache_dir = paths.cache_dir_for(&meta.id);
+            let exe_names = collect_archive_exe_names(&index, &meta.entry_exe);
+            let running = list_running_executable_paths();
+            let conflicts = find_external_conflicts(&running, &cache_dir, &exe_names);
+            if !conflicts.is_empty() {
+                bail!(
+                    "偵測到系統上已有同名程式正在從其他路徑執行（{}），請先關閉該程式以免單實例鎖衝突（或加 --force 強制啟動）",
+                    conflicts[0]
+                );
+            }
+        }
+    }
+
     let (cache_dir, meta, warm) = prepare_app_cache(paths, archive_path, show_progress)?;
     let stamp: CacheStamp = serde_json::from_str(&fs::read_to_string(cache_dir.join(STAMP_FILE))?)?;
     let exe_path = safe_join(&cache_dir, &meta.entry_exe)?;
@@ -628,6 +808,16 @@ pub fn run_app(
     let status = cmd
         .status()
         .with_context(|| format!("無法啟動 App：{}", exe_path.display()))?;
+
+    // 追蹤快取目錄內所有衍生子程序（解決 Squirrel / Electron 跳板殼提早退出的 Bug）
+    loop {
+        let running = list_running_executable_paths();
+        if !has_active_process_in_dir(&running, &cache_dir) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(1500));
+    }
+
     drop(_guard);
 
     if meta.overlay_save {

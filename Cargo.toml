@@ -1,6 +1,6 @@
 [package]
 name = "xce"
-version = "0.4.0"
+version = "0.4.1"
 edition = "2021"
 description = "Adaptive lossless-first extreme compressor (CLI + GUI, pure Rust core)"
 
