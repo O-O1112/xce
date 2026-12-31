@@ -23,7 +23,7 @@
 | `2` | `ColumnarJsonl` | `JCL1` 位元級無損列式＋字典＋Delta＋例外行旁路＋Zstd |
 | `3` | `MediaLossy` | 保留欄位（未來可選影音瘦身） |
 | `4` | `ZstdBcj` | 可逆 x86 `E8/E9` BCJ 濾鏡後接 Zstd |
-| `5` | `Lzma2` | 純 Rust LZMA2-9e（`nice_len=273`, `depth_limit=512`, payload 前 4B 存 `dict_size`） |
+| `5` | `Lzma2` | 純 Rust LZMA2-9e（`nice_len=273`, `depth_limit=512`, `dict_size` 最高 `256 MiB`, payload 前 4B 存 `dict_size`） |
 | `6` | `Lzma2Bcj` | 可逆 x86 `E8/E9` BCJ 濾鏡後接純 Rust LZMA2-9e |
 | `7` | `Lzma2Bcj2` | 純 Rust 四軌可逆 `BCJ2`（`main` / `CALL` / `JMP+Jcc` / `flags`）各軌獨立 LZMA2-9e |
 | `8` | `PrecompLzma2` | 純 Rust `precomp` 內嵌 `zlib`/`gzip` 精確重編展開攤平後接 LZMA2-9e |
@@ -34,6 +34,10 @@
 | `13` | `RawMediaDelta` | `RMD1` 未壓縮 PCM WAV / BI_RGB BMP 保留檔頭＋通道分離＋一階 Delta＋Zstd/LZMA2 |
 | `14` | `LeptonJpeg` | Microsoft 官方純 Rust `lepton_jpeg` 100% 位元級無損 JPEG 重編碼 |
 | `15` | `RecursiveChain` | `Max` 迭代極限壓榨封裝：`inner_codec(1B)` + `inner_raw_len(u64)` + `inner_comp_len(u64)` + `outer_codec(1B)` + `outer_payload`（最多 4 層，達極限點自動收斂停止） |
+| `16` | `Delta` | `DELT` 抗位移跨檔二進位差分（`32B` 錨點 + `COPY/LIT` 指令流）後接 `LZMA2-9e`；由 `FileEntry.delta_base` 指向同封存檔基準檔路徑 |
+| `17` | `WrtLzma2` | `WRT1` 雙射動態詞彙與 XML 標籤轉換（`0x80..=0xFD` 單 byte、`0xFE` 雙 byte、`0xFF` 跳脫）後接 `LZMA2-9e` |
+| `18` | `Ppmd` | 純 Rust `PPMd7` 統計壓縮模型（`order (1B) + mem_size (u32 LE)` 標頭 + `ppmd-rust` 編碼流） |
+| `19` | `WrtPpmd` | `WRT1` 雙射動態詞彙／XML 標籤轉換後接純 Rust `PPMd7` |
 
 ## 2. 串流模式 Frame 格式（`flags & 0x0001`）
 不依賴 `seek`，支援 `stdin`/`stdout` 即時管線：
@@ -66,3 +70,8 @@
 - `salt (16B)`: 每顆封存檔獨立 CSPRNG 隨機鹽值
 
 所有區塊 payload 與壓縮後的 `ArchiveIndex`（含 `raw_json_len`、`blake3` 與壓縮資料，完全隱藏檔名、檔案數與 `AppMeta`）皆以 **`XChaCha20-Poly1305` AEAD** 獨立 `24B` 隨機 nonce 加密，並綁定 AAD（偏移、codec、原始長度、hash）防區塊調換。可與 `REC!` Reed-Solomon 恢復記錄同時使用（先加密再附加恢復記錄）。
+
+## 6. 多軸解構選填索引欄位（`v0.6.0` 向後相容擴充）
+`FileEntry` 內可選填 `delta_base: Option<String>`（`#[serde(default, skip_serializing_if = "Option::is_none")]`）：
+- 當某檔案採用 `CodecId::Delta`（`16`）編碼時，記錄同封存檔內的基準檔案相對路徑（以 `/` 分隔）。
+- 舊版封存檔自動反序列化為 `None`，不影響 `FILE_MAGIC` 或 `FORMAT_VERSION`；若同一 Delta 檔案出現完全相同副本，全檔 `BLAKE3` 去重會一併保留 `delta_base` 參照。

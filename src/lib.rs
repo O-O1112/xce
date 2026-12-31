@@ -5,11 +5,14 @@ pub mod codec_bcj;
 pub mod codec_bcj2;
 pub mod codec_cm;
 pub mod codec_csv;
+pub mod codec_delta;
 pub mod codec_jpeg;
 pub mod codec_jsonl;
 pub mod codec_lzma;
+pub mod codec_ppmd;
 pub mod codec_precomp;
 pub mod codec_rawmedia;
+pub mod codec_wrt;
 pub mod codec_zstd;
 pub mod constants;
 pub mod crypto;
@@ -383,31 +386,76 @@ fn encode_chunk<'a>(
         }
 
         FileClass::General => {
-            if is_max {
+            if is_ultra || is_max {
                 if let Some(bar) = pb {
-                    bar.set_message(format!("{base_label} [max: lzma2 vs cm]"));
+                    bar.set_message(format!(
+                        "{base_label} [{}: multi-axis]",
+                        if is_max { "max" } else { "ultra" }
+                    ));
                 }
-                let (r_lz, r_cm) = std::thread::scope(|s| {
-                    let h1 = s.spawn(|| codec_lzma::compress_ultra(data));
-                    let h2 = s.spawn(|| codec_cm::compress(data));
-                    (h1.join().unwrap(), h2.join().unwrap())
-                });
-                let lz = r_lz?;
-                let cm = r_cm?;
-                if cm.len() < lz.len() {
-                    Ok(guard_smaller(data, CodecId::Cm, cm))
+                let dict_cap = if data.len() >= 64 * 1024 * 1024 {
+                    256 * 1024 * 1024
                 } else {
-                    Ok(guard_smaller(data, CodecId::Lzma2, lz))
+                    64 * 1024 * 1024
+                };
+                let ppmd_order = if is_max { 12 } else { 8 };
+                let is_text = codec_wrt::looks_like_text(data);
+                let wrt_opt = if is_text {
+                    codec_wrt::try_encode(data)
+                } else {
+                    None
+                };
+
+                let (r_lz, r_ppmd, r_wrt_lz, r_wrt_ppmd, r_cm) = std::thread::scope(|s| {
+                    let h_lz = s.spawn(|| codec_lzma::compress_with_dict(data, dict_cap));
+                    let h_ppmd = is_text.then(|| {
+                        s.spawn(|| codec_ppmd::compress(data, ppmd_order, 128))
+                    });
+                    let wrt_ref = wrt_opt.as_deref();
+                    let h_wlz = wrt_ref.map(|w| {
+                        s.spawn(move || {
+                            let comp = codec_lzma::compress_with_dict(w, dict_cap)?;
+                            let mut packed = Vec::with_capacity(8 + comp.len());
+                            packed.extend_from_slice(&(w.len() as u64).to_le_bytes());
+                            packed.extend_from_slice(&comp);
+                            Ok::<Vec<u8>, anyhow::Error>(packed)
+                        })
+                    });
+                    let h_wppmd = wrt_ref.map(|w| {
+                        s.spawn(move || {
+                            let comp = codec_ppmd::compress(w, ppmd_order, 128)?;
+                            let mut packed = Vec::with_capacity(8 + comp.len());
+                            packed.extend_from_slice(&(w.len() as u64).to_le_bytes());
+                            packed.extend_from_slice(&comp);
+                            Ok::<Vec<u8>, anyhow::Error>(packed)
+                        })
+                    });
+                    let h_cm = is_max.then(|| s.spawn(|| codec_cm::compress(data)));
+                    (
+                        h_lz.join().unwrap(),
+                        h_ppmd.map(|h| h.join().unwrap()),
+                        h_wlz.map(|h| h.join().unwrap()),
+                        h_wppmd.map(|h| h.join().unwrap()),
+                        h_cm.map(|h| h.join().unwrap()),
+                    )
+                });
+
+                let mut best_codec = CodecId::Lzma2;
+                let mut best_buf = r_lz?;
+                for (cid, res) in [
+                    (CodecId::Ppmd, r_ppmd),
+                    (CodecId::WrtLzma2, r_wrt_lz),
+                    (CodecId::WrtPpmd, r_wrt_ppmd),
+                    (CodecId::Cm, r_cm),
+                ] {
+                    if let Some(Ok(buf)) = res {
+                        if buf.len() < best_buf.len() {
+                            best_codec = cid;
+                            best_buf = buf;
+                        }
+                    }
                 }
-            } else if is_ultra {
-                if let Some(bar) = pb {
-                    bar.set_message(format!("{base_label} [ultra: lzma2]"));
-                }
-                Ok(guard_smaller(
-                    data,
-                    CodecId::Lzma2,
-                    codec_lzma::compress_ultra(data)?,
-                ))
+                Ok(guard_smaller(data, best_codec, best_buf))
             } else {
                 Ok(guard_smaller(
                     data,
@@ -467,6 +515,32 @@ fn decode_chunk_bytes_inner(
         CodecId::RawMediaDelta => codec_rawmedia::decode(payload, raw_len),
         CodecId::LeptonJpeg => codec_jpeg::decode(payload, raw_len),
         CodecId::RecursiveChain => decode_recursive(payload, raw_len, depth),
+        CodecId::Ppmd => codec_ppmd::decompress(payload, raw_len),
+        CodecId::WrtLzma2 => {
+            if payload.len() < 8 {
+                bail!("WRT+LZMA2 標頭不足");
+            }
+            let wrt_len = u64::from_le_bytes(payload[..8].try_into()?) as usize;
+            let wrt = codec_lzma::decompress(&payload[8..], wrt_len)?;
+            let out = codec_wrt::decode(&wrt)?;
+            if out.len() != raw_len {
+                bail!("WRT+LZMA2 還原長度不符（預期 {raw_len}，實際 {}）", out.len());
+            }
+            Ok(out)
+        }
+        CodecId::WrtPpmd => {
+            if payload.len() < 8 {
+                bail!("WRT+PPMd 標頭不足");
+            }
+            let wrt_len = u64::from_le_bytes(payload[..8].try_into()?) as usize;
+            let wrt = codec_ppmd::decompress(&payload[8..], wrt_len)?;
+            let out = codec_wrt::decode(&wrt)?;
+            if out.len() != raw_len {
+                bail!("WRT+PPMd 還原長度不符（預期 {raw_len}，實際 {}）", out.len());
+            }
+            Ok(out)
+        }
+        CodecId::Delta => bail!("Delta 區塊需要基準檔案（請使用 unpack_archive / verify_archive）"),
         CodecId::MediaLossy => bail!("目前版本尚未啟用 MediaLossy 解碼"),
     }
 }
@@ -686,16 +760,24 @@ pub fn pack_paths_full(
     let mut solid_blocks = 0usize;
     let mut solid_files = 0usize;
     let mut seen_chunks: HashMap<[u8; 32], ChunkRef> = HashMap::new();
+    let mut seen_whole_files: HashMap<String, (Vec<ChunkRef>, u64, u64, Option<String>)> = HashMap::new();
+    let mut delta_pool: Vec<(String, PathBuf, u64, u64, Vec<u64>)> = Vec::new();
     let mut codec_tally: BTreeMap<String, usize> = BTreeMap::new();
 
-    // 1. 分流：Solid 可合併小／中檔 vs 獨立專屬處理檔
+    // 1. 分流：Solid 可合併小檔 vs 獨立專屬處理檔
+    //    在 Ultra/Max 啟用去重時，將 >=64 KiB 檔案留給整檔 BLAKE3 去重與相似檔 Binary Delta
     let mut solid_candidates: Vec<ProbedFile> = Vec::new();
     let mut individual_files: Vec<ProbedFile> = Vec::new();
+    let solid_max_file = if enable_dedup && matches!(mode, Mode::Ultra | Mode::Max) {
+        (64 * 1024).min(chunk_cap as u64)
+    } else {
+        chunk_cap as u64
+    };
 
     for pf in probed {
         let eligible_solid = enable_solid
             && pf.size > 0
-            && pf.size <= chunk_cap as u64
+            && pf.size <= solid_max_file
             && matches!(pf.class, FileClass::General | FileClass::X86Binary);
         if eligible_solid {
             solid_candidates.push(pf);
@@ -762,29 +844,65 @@ pub fn pack_paths_full(
                 codec.label().to_string()
             };
             *codec_tally.entry(label.clone()).or_insert(0) += 1;
+            let f_hex = blake3::Hash::from_bytes(file_hash).to_hex().to_string();
+            if enable_dedup {
+                seen_whole_files.insert(f_hex.clone(), (vec![cref.clone()], 0, cref.comp_len, None));
+            }
             entries.push(FileEntry {
                 rel_path: pf.rel_path.clone(),
                 orig_size: data.len() as u64,
-                full_blake3: blake3::Hash::from_bytes(file_hash).to_hex().to_string(),
+                full_blake3: f_hex,
                 mtime_secs: pf.mtime_secs,
                 lossy: false,
                 codec_summary: label,
                 chunks: vec![cref],
                 solid_offset: 0,
+                delta_base: None,
             });
         } else {
-            // 多檔合併為單一 Solid 區塊
-            let mut merged = Vec::with_capacity(batch_bytes);
-            let mut offsets: Vec<(u64, u64, String)> = Vec::with_capacity(batch.len());
+            // 多檔合併為單一 Solid 區塊（先排除與先前完全相同的整檔副本）
+            let mut unique_batch: Vec<&ProbedFile> = Vec::with_capacity(batch.len());
+            let mut unique_data: Vec<(Vec<u8>, String)> = Vec::with_capacity(batch.len());
             for pf in batch {
-                let start = merged.len() as u64;
                 let data = fs::read(&pf.path)?;
                 let hash_hex = blake3::hash(&data).to_hex().to_string();
+                if enable_dedup {
+                    if let Some((ex_chunks, ex_off, ex_stored, ex_base)) = seen_whole_files.get(&hash_hex) {
+                        dedup_chunks += 1;
+                        dedup_saved += *ex_stored;
+                        raw_total += data.len() as u64;
+                        *codec_tally.entry("dedup".to_string()).or_insert(0) += 1;
+                        pb.inc(data.len() as u64);
+                        entries.push(FileEntry {
+                            rel_path: pf.rel_path.clone(),
+                            orig_size: data.len() as u64,
+                            full_blake3: hash_hex,
+                            mtime_secs: pf.mtime_secs,
+                            lossy: false,
+                            codec_summary: "dedup".to_string(),
+                            chunks: ex_chunks.clone(),
+                            solid_offset: *ex_off,
+                            delta_base: ex_base.clone(),
+                        });
+                        continue;
+                    }
+                }
+                unique_batch.push(pf);
+                unique_data.push((data, hash_hex));
+            }
+            if unique_batch.is_empty() {
+                s_pos = batch_end;
+                continue;
+            }
+            let mut merged = Vec::with_capacity(batch_bytes);
+            let mut offsets: Vec<(u64, u64, String)> = Vec::with_capacity(unique_batch.len());
+            for (data, hash_hex) in unique_data {
+                let start = merged.len() as u64;
                 merged.extend_from_slice(&data);
                 offsets.push((start, data.len() as u64, hash_hex));
             }
             let block_hash = *blake3::hash(&merged).as_bytes();
-            let label_msg = format!("solid({} files)", batch.len());
+            let label_msg = format!("solid({} files)", unique_batch.len());
             let (codec, payload) = encode_chunk(
                 &merged,
                 group_class,
@@ -806,12 +924,17 @@ pub fn pack_paths_full(
             raw_total += merged.len() as u64;
             comp_total += cref.comp_len;
             solid_blocks += 1;
-            solid_files += batch.len();
+            solid_files += unique_batch.len();
             pb.inc(merged.len() as u64);
 
             let summary = format!("solid:{}", codec.label());
-            *codec_tally.entry(summary.clone()).or_insert(0) += batch.len();
-            for (pf, (s_off, f_len, f_hash)) in batch.iter().zip(offsets.into_iter()) {
+            *codec_tally.entry(summary.clone()).or_insert(0) += unique_batch.len();
+            for (pf, (s_off, f_len, f_hash)) in unique_batch.iter().zip(offsets.into_iter()) {
+                if enable_dedup {
+                    seen_whole_files
+                        .entry(f_hash.clone())
+                        .or_insert_with(|| (vec![cref.clone()], s_off, cref.comp_len, None));
+                }
                 entries.push(FileEntry {
                     rel_path: pf.rel_path.clone(),
                     orig_size: f_len,
@@ -821,6 +944,7 @@ pub fn pack_paths_full(
                     codec_summary: summary.clone(),
                     chunks: vec![cref.clone()],
                     solid_offset: s_off,
+                    delta_base: None,
                 });
             }
         }
@@ -836,6 +960,104 @@ pub fn pack_paths_full(
 
     for pf in &individual_files {
         pb.set_message(pf.rel_path.clone());
+
+        // 軸 1：在 Ultra/Max 對中大型檔案執行「整檔 BLAKE3 去重 + 相似檔 Binary Delta 差分」
+        let mut pending_fp: Option<Vec<u64>> = None;
+        if enable_dedup && matches!(mode, Mode::Ultra | Mode::Max) && pf.size >= 4096 && pf.size <= 256 * 1024 * 1024 {
+            let file_bytes = fs::read(&pf.path)?;
+            let f_hash_raw = *blake3::hash(&file_bytes).as_bytes();
+            let f_hex = blake3::Hash::from_bytes(f_hash_raw).to_hex().to_string();
+            if let Some((ex_chunks, ex_off, ex_stored, ex_base)) = seen_whole_files.get(&f_hex) {
+                dedup_chunks += 1;
+                dedup_saved += *ex_stored;
+                raw_total += file_bytes.len() as u64;
+                *codec_tally.entry("dedup".to_string()).or_insert(0) += 1;
+                pb.inc(file_bytes.len() as u64);
+                entries.push(FileEntry {
+                    rel_path: pf.rel_path.clone(),
+                    orig_size: file_bytes.len() as u64,
+                    full_blake3: f_hex,
+                    mtime_secs: pf.mtime_secs,
+                    lossy: false,
+                    codec_summary: "dedup".to_string(),
+                    chunks: ex_chunks.clone(),
+                    solid_offset: *ex_off,
+                    delta_base: ex_base.clone(),
+                });
+                continue;
+            }
+
+            if pf.size >= 16 * 1024 {
+                let fp = codec_delta::fingerprint(&file_bytes);
+                let pf_base = Path::new(&pf.rel_path)
+                    .file_name()
+                    .map(|s| s.to_string_lossy().to_ascii_lowercase());
+                let mut best_base: Option<(f64, usize)> = None;
+                for (idx, (brel, _bpath, bsize, _bcomp, bfp)) in delta_pool.iter().enumerate() {
+                    let ratio = pf.size as f64 / (*bsize).max(1) as f64;
+                    if !(0.35..=2.8).contains(&ratio) {
+                        continue;
+                    }
+                    let same_name = pf_base.is_some()
+                        && pf_base
+                            == Path::new(brel)
+                                .file_name()
+                                .map(|s| s.to_string_lossy().to_ascii_lowercase());
+                    let sim = codec_delta::similarity(&fp, bfp);
+                    // 同名跨版本孿生檔（如 app-1.29.2/Gemini.exe vs app-1.29.3/Gemini.exe）優先配對
+                    let score = if same_name { 1.0 + sim } else { sim };
+                    if (same_name || sim >= 0.20)
+                        && best_base.map(|(bs, _)| score > bs).unwrap_or(true)
+                    {
+                        best_base = Some((score, idx));
+                    }
+                }
+                if let Some((_sim, bidx)) = best_base {
+                    let (base_rel, base_path, _bsize, base_comp_len, _bfp) = &delta_pool[bidx];
+                    if let Ok(base_bytes) = fs::read(base_path) {
+                        if let Ok(delta_payload) = codec_delta::encode_delta(&base_bytes, &file_bytes) {
+                            let threshold = (*base_comp_len as u128 * 92) / 100;
+                            if (delta_payload.len() as u128) < threshold
+                                && delta_payload.len() < file_bytes.len()
+                            {
+                                let (cref, next_off) = write_chunk_enc(
+                                    &mut writer,
+                                    offset,
+                                    CodecId::Delta,
+                                    file_bytes.len() as u64,
+                                    &f_hash_raw,
+                                    &delta_payload,
+                                    crypto_ctx.as_ref(),
+                                )?;
+                                offset = next_off;
+                                raw_total += file_bytes.len() as u64;
+                                comp_total += cref.comp_len;
+                                *codec_tally.entry("delta+lzma2".to_string()).or_insert(0) += 1;
+                                pb.inc(file_bytes.len() as u64);
+                                seen_whole_files.insert(
+                                    f_hex.clone(),
+                                    (vec![cref.clone()], 0, cref.comp_len, Some(base_rel.clone())),
+                                );
+                                entries.push(FileEntry {
+                                    rel_path: pf.rel_path.clone(),
+                                    orig_size: file_bytes.len() as u64,
+                                    full_blake3: f_hex,
+                                    mtime_secs: pf.mtime_secs,
+                                    lossy: false,
+                                    codec_summary: "delta+lzma2".to_string(),
+                                    chunks: vec![cref],
+                                    solid_offset: 0,
+                                    delta_base: Some(base_rel.clone()),
+                                });
+                                continue;
+                            }
+                        }
+                    }
+                }
+                pending_fp = Some(fp);
+            }
+        }
+
         let whole_single = matches!(
             pf.class,
             FileClass::Jpeg | FileClass::Csv | FileClass::StructuredJsonl | FileClass::RawMediaBmpWav
@@ -1034,16 +1256,33 @@ pub fn pack_paths_full(
         let summary = summarize_codecs(&used_codecs, mode);
         *codec_tally.entry(summary.clone()).or_insert(0) += 1;
         raw_total += file_raw;
+        let full_hex = file_hasher.finalize().to_hex().to_string();
+        let entry_comp_sum: u64 = chunks.iter().map(|c| c.comp_len).sum();
+        if enable_dedup && !chunks.is_empty() {
+            seen_whole_files
+                .entry(full_hex.clone())
+                .or_insert_with(|| (chunks.clone(), 0, entry_comp_sum, None));
+        }
+        if let Some(fp) = pending_fp {
+            delta_pool.push((
+                pf.rel_path.clone(),
+                pf.path.clone(),
+                file_raw,
+                entry_comp_sum,
+                fp,
+            ));
+        }
 
         entries.push(FileEntry {
             rel_path: pf.rel_path.clone(),
             orig_size: file_raw,
-            full_blake3: file_hasher.finalize().to_hex().to_string(),
+            full_blake3: full_hex,
             mtime_secs: pf.mtime_secs,
             lossy: false,
             codec_summary: summary,
             chunks,
             solid_offset: 0,
+            delta_base: None,
         });
     }
 
@@ -1369,6 +1608,72 @@ fn load_verified_chunk<'a>(
     Ok(cache.as_ref().unwrap().1.as_slice())
 }
 
+/// 讀取單一非 Delta 條目的完整已驗證位元組（供 Delta 還原基準檔使用）。
+fn read_non_delta_entry_bytes(
+    reader: &mut BufReader<File>,
+    entry: &FileEntry,
+    cache: &mut Option<(u64, Vec<u8>)>,
+    crypto: Option<&CryptoContext>,
+) -> Result<Vec<u8>> {
+    if entry.delta_base.is_some() {
+        bail!("偵測到循環 Delta 參照：{}", entry.rel_path);
+    }
+    let mut out = Vec::with_capacity(entry.orig_size as usize);
+    if entry.solid_offset > 0 || (entry.chunks.len() == 1 && entry.chunks[0].raw_len > entry.orig_size) {
+        if entry.chunks.len() != 1 {
+            bail!("Solid 項目 chunk 數量異常：{}", entry.rel_path);
+        }
+        let block = load_verified_chunk(reader, &entry.chunks[0], &entry.rel_path, cache, crypto)?;
+        let start = entry.solid_offset as usize;
+        let end = start
+            .checked_add(entry.orig_size as usize)
+            .ok_or_else(|| anyhow::anyhow!("Solid 偏移量溢位：{}", entry.rel_path))?;
+        if end > block.len() {
+            bail!("Solid 切片越界：{}", entry.rel_path);
+        }
+        out.extend_from_slice(&block[start..end]);
+    } else {
+        for cref in &entry.chunks {
+            let decoded = load_verified_chunk(reader, cref, &entry.rel_path, cache, crypto)?;
+            out.extend_from_slice(decoded);
+        }
+    }
+    if out.len() as u64 != entry.orig_size {
+        bail!("Delta 基準檔長度不符：{}", entry.rel_path);
+    }
+    let hex = blake3::hash(&out).to_hex().to_string();
+    if hex != entry.full_blake3 {
+        bail!("Delta 基準檔 BLAKE3 驗證失敗：{}", entry.rel_path);
+    }
+    Ok(out)
+}
+
+fn decode_delta_entry(
+    reader: &mut BufReader<File>,
+    entry: &FileEntry,
+    base_rel: &str,
+    entry_map: &HashMap<&str, &FileEntry>,
+    cache: &mut Option<(u64, Vec<u8>)>,
+    crypto: Option<&CryptoContext>,
+) -> Result<Vec<u8>> {
+    if entry.chunks.len() != 1 {
+        bail!("Delta 項目 chunk 數量異常：{}", entry.rel_path);
+    }
+    let base_entry = entry_map
+        .get(base_rel)
+        .copied()
+        .ok_or_else(|| anyhow::anyhow!("找不到 Delta 基準檔：{base_rel}"))?;
+    let base_bytes = read_non_delta_entry_bytes(reader, base_entry, cache, crypto)?;
+    let cref = &entry.chunks[0];
+    let chunk = read_chunk_enc(reader, cref.offset, crypto)?;
+    let decoded = codec_delta::decode_delta(&base_bytes, &chunk.payload, entry.orig_size as usize)?;
+    let actual_hash = *blake3::hash(&decoded).as_bytes();
+    if actual_hash != chunk.raw_blake3 {
+        bail!("Delta 區塊校驗失敗：{}", entry.rel_path);
+    }
+    Ok(decoded)
+}
+
 pub fn verify_archive(archive: &Path) -> Result<(usize, u64, f64)> {
     verify_archive_with_password(archive, None)
 }
@@ -1382,6 +1687,11 @@ pub fn verify_archive_with_password(
         .with_context(|| format!("無法開啟封存檔: {}", archive.display()))?;
     let mut reader = BufReader::new(f);
     let (index, crypto) = read_index_with_password(&mut reader, password)?;
+    let entry_map: HashMap<&str, &FileEntry> = index
+        .entries
+        .iter()
+        .map(|e| (e.rel_path.as_str(), e))
+        .collect();
 
     let mut total_bytes = 0u64;
     let mut cache: Option<(u64, Vec<u8>)> = None;
@@ -1390,7 +1700,18 @@ pub fn verify_archive_with_password(
         let mut file_hasher = blake3::Hasher::new();
         let mut got_len = 0u64;
 
-        if entry.solid_offset > 0 || (entry.chunks.len() == 1 && entry.chunks[0].raw_len > entry.orig_size) {
+        if let Some(base_rel) = &entry.delta_base {
+            let decoded = decode_delta_entry(
+                &mut reader,
+                entry,
+                base_rel,
+                &entry_map,
+                &mut cache,
+                crypto.as_ref(),
+            )?;
+            file_hasher.update(&decoded);
+            got_len = decoded.len() as u64;
+        } else if entry.solid_offset > 0 || (entry.chunks.len() == 1 && entry.chunks[0].raw_len > entry.orig_size) {
             if entry.chunks.len() != 1 {
                 bail!("Solid 項目 chunk 數量異常：{}", entry.rel_path);
             }
@@ -1458,6 +1779,11 @@ pub fn unpack_archive_with_password(
         .with_context(|| format!("無法開啟封存檔: {}", archive.display()))?;
     let mut reader = BufReader::new(f);
     let (index, crypto) = read_index_with_password(&mut reader, password)?;
+    let entry_map: HashMap<&str, &FileEntry> = index
+        .entries
+        .iter()
+        .map(|e| (e.rel_path.as_str(), e))
+        .collect();
 
     fs::create_dir_all(out_dir)?;
     let total_raw: u64 = index.entries.iter().map(|e| e.orig_size).sum();
@@ -1486,7 +1812,19 @@ pub fn unpack_archive_with_password(
         let mut out_f = BufWriter::new(File::create(&dest)?);
         let mut file_hasher = blake3::Hasher::new();
 
-        if entry.solid_offset > 0 || (entry.chunks.len() == 1 && entry.chunks[0].raw_len > entry.orig_size) {
+        if let Some(base_rel) = &entry.delta_base {
+            let decoded = decode_delta_entry(
+                &mut reader,
+                entry,
+                base_rel,
+                &entry_map,
+                &mut cache,
+                crypto.as_ref(),
+            )?;
+            out_f.write_all(&decoded)?;
+            file_hasher.update(&decoded);
+            pb.inc(decoded.len() as u64);
+        } else if entry.solid_offset > 0 || (entry.chunks.len() == 1 && entry.chunks[0].raw_len > entry.orig_size) {
             if entry.chunks.len() != 1 {
                 bail!("Solid 項目 chunk 數量異常：{}", entry.rel_path);
             }

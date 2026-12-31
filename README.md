@@ -37,9 +37,10 @@ A portable, pure-Rust adaptive lossless compressor shipping **both a native Wind
 | Official `enwik9.zip` (ZIP) | `322.59 MB` | `32.26%` | — | — | baseline |
 | **`XCE Fast`** (`Zstd-3`) | **`320.58 MB`** | **`32.06%`** | **`9.95 s`** | **`100.5 MB/s`** | `-2.01 MB` |
 | **`XCE Balanced`** (`Zstd-9`) | **`295.04 MB`** | **`29.50%`** | **`33.75 s`** | **`29.6 MB/s`** | `-27.55 MB` |
-| **`XCE Ultra`** (parallel ×4 `LZMA2-9e`) | **`219.76 MB`** | **`21.98%`** | **`265.42 s`** | **`3.8 MB/s`** | **`-102.83 MB` (`-31.9%`)** |
+| **`XCE Ultra v0.3`** (parallel ×4 `LZMA2-9e`) | `219.76 MB` | `21.98%` | `265.42 s` | `3.8 MB/s` | `-102.83 MB` (`-31.9%`) |
+| **`XCE Ultra v0.6`** (**`WRT+PPMd7`**) | **`198.53 MB`** | **`19.85%`** | **`383.23 s`** | **`2.6 MB/s`** | **`-124.06 MB` (`-38.5%`)** |
 
-*`XCE Ultra` full `BLAKE3` integrity verify: **`10.53 s`** (`95.0 MB/s`).*
+*`XCE Ultra v0.6.0` broke the 200 MB barrier on `enwik9` (winners: `wrt+ppmd ×11`, `ppmd ×4`). Trade-off note: because `PPMd7` decoding is symmetric and currently single-threaded during `verify`, full `BLAKE3` verify takes **`147.87 s`** (`6.8 MB/s`) vs. **`10.53 s`** (`95.0 MB/s`) for `LZMA2-only`.*
 
 ### 2. Real-World Files & Formats
 
@@ -49,6 +50,7 @@ A portable, pure-Rust adaptive lossless compressor shipping **both a native Wind
 
 | Dataset / File | Original | Compressed | Ratio | Mode / Winning Codec | Time | Verification |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: |
+| **`Gemini Desktop`** (459 files, `v0.6.0`) | `840.81 MB` | **`178.34 MB`** | **`21.21%` (`-78.8%`)** | `Ultra --solid` (`dedup`+`delta`+`wrt`+`ppmd`+`lzma2`) | `254.39 s` | BLAKE3 OK (`14.39 s`) |
 | **`agent-bento.exe`** | `9.31 MB` | **`1.76 MB`** | **`18.96%` (`5.29×`)** | `Max` (`lzma2+bcj2`) | `27.27 s` | BLAKE3 OK |
 | **`cloudtime.exe`** | `12.96 MB` | **`2.85 MB`** | **`22.02%` (`4.55×`)** | `Ultra` (`lzma2+bcj2`) | **`5.81 s`** | SHA-256 OK |
 | **`astrobox-creator-console.exe`** | `26.62 MB` | **`11.85 MB`** | **`44.51%` (`2.25×`)** | `Ultra` (`lzma2+bcj2`) | **`12.83 s`** | SHA-256 OK |
@@ -69,6 +71,13 @@ A portable, pure-Rust adaptive lossless compressor shipping **both a native Wind
 ## Downloads & Editions
 - **`xce-gui`** — Native desktop app (`eframe / egui`, no Node/WebView2/Electron required): Windows 11 Fluent Dark/Light themes, custom vector navigation & Fluent sliders, drag & drop, native File Explorer dialogs, **App Library (App Freezer)** tab, 5-level strength selector, Solid / FastCDC dedup / Reed-Solomon sliders, inspect table, one-click repair, and bilingual **`繁體中文 / English`** UI.
 - **`xce`** — Scriptable CLI + bilingual interactive terminal menu (when launched with no arguments), with `--stream` stdin/stdout piping, `--bandwidth <MB/s>` auto-tuning, and **`freeze` / `run` / `apps` / `cache`** App Freezer commands.
+
+## Multi-Axis Deconstruction Engine (`v0.6.0`)
+Four orthogonal, strictly "keep-only-if-smaller" lossless compression axes (100% backward-compatible with `v0.1`–`v0.5` archives):
+- **Axis 1 — Cross-File / Version Dedup & Delta (`CodecId::Delta = 16`)**: whole-file `BLAKE3` deduplication + shift-resistant Gear rolling-hash binary Delta (`32B` anchors, basename-pair priority). On `Google\Gemini` (`app-1.29.2` → `1.29.3`): `GeminiConnector.exe` **`23.06 MB → 1.45 KB`**, `gemini_native.node` **`7.53 MB → 1.65 KB`**, `resources.pak` **`13.23 MB → 129.42 KB`**, `dxcompiler.dll` **`25.80 MB → 4.75 MB`**, `Gemini.exe` **`251.33 MB → 54.92 MB`**.
+- **Axis 2 — Structure / Language (`WRT1`, `CodecId 17/19`)**: bijective dynamic word/XML-tag transform before `LZMA2-9e` or `PPMd7`. Crushed `LICENSES.chromium.html` (`5.65 MB → 149.76 KB`, `2.65%`) and `gemini.log.1` (`5.24 MB → 56.40 KB`, `1.08%`).
+- **Axis 3 — Statistical Model (`PPMd7`, `CodecId 18/19`)**: pure-Rust `ppmd-rust` context modeling. Won **15/15 chunks** on `enwik9` (`198.53 MB`, breaking the 200 MB mark).
+- **Axis 4 — Large Window (`LZMA2-9e` up to `256 MiB` dict)**: automatically enabled for inputs `≥ 64 MiB` in `Ultra`/`Max`.
 
 ## Encrypted Vault & Universal Format Extraction (`v0.5.0`)
 - **Military-Grade Encrypted Vault** (`XChaCha20-Poly1305` + `Argon2id` + `zeroize`, `FLAG_ENCRYPTED = 0x0008`):

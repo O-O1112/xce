@@ -6,12 +6,17 @@ use lzma_rust2::{EncodeMode, Lzma2Options, Lzma2Reader, Lzma2Writer};
 /// 純 Rust LZMA2-9 極限壓縮（最大 match length 273 + 深度搜尋 512，零 C 依賴）。
 /// Payload 前 4 bytes 紀錄實際 dict_size (u32 LE)，解壓端可精準配置最低記憶體。
 pub fn compress_ultra(data: &[u8]) -> Result<Vec<u8>> {
+    compress_with_dict(data, 64 * 1024 * 1024)
+}
+
+/// 支援超大字典（最高 256 MiB）的純 Rust LZMA2-9 壓縮，供大檔跨邊界長距離去重使用。
+pub fn compress_with_dict(data: &[u8], max_dict_bytes: u32) -> Result<Vec<u8>> {
     let mut opts = Lzma2Options::with_preset(9);
-    let max_dict = opts.lzma_options.dict_size;
+    let safe_max = max_dict_bytes.clamp(4096, 256 * 1024 * 1024);
     let fit_dict = (data.len().max(4096) as u32)
         .checked_next_power_of_two()
-        .unwrap_or(max_dict);
-    let dict_size = fit_dict.clamp(4096, max_dict);
+        .unwrap_or(safe_max);
+    let dict_size = fit_dict.clamp(4096, safe_max);
     opts.lzma_options.dict_size = dict_size;
     opts.lzma_options.mode = EncodeMode::Normal;
     opts.lzma_options.nice_len = 273;

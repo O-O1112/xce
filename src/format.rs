@@ -31,6 +31,10 @@ pub enum CodecId {
     RawMediaDelta = 13,
     LeptonJpeg = 14,
     RecursiveChain = 15,
+    Delta = 16,
+    WrtLzma2 = 17,
+    Ppmd = 18,
+    WrtPpmd = 19,
 }
 
 impl CodecId {
@@ -52,6 +56,10 @@ impl CodecId {
             13 => Ok(CodecId::RawMediaDelta),
             14 => Ok(CodecId::LeptonJpeg),
             15 => Ok(CodecId::RecursiveChain),
+            16 => Ok(CodecId::Delta),
+            17 => Ok(CodecId::WrtLzma2),
+            18 => Ok(CodecId::Ppmd),
+            19 => Ok(CodecId::WrtPpmd),
             other => bail!("不支援的 codec_id: {other}"),
         }
     }
@@ -74,6 +82,10 @@ impl CodecId {
             CodecId::RawMediaDelta => "rawmedia",
             CodecId::LeptonJpeg => "lepton-jpg",
             CodecId::RecursiveChain => "chain-max",
+            CodecId::Delta => "delta+lzma2",
+            CodecId::WrtLzma2 => "wrt+lzma2",
+            CodecId::Ppmd => "ppmd",
+            CodecId::WrtPpmd => "wrt+ppmd",
         }
     }
 }
@@ -98,6 +110,9 @@ pub struct FileEntry {
     /// Solid 模式下，此檔案第一個 chunk 內的起始 byte 偏移量；舊版封存檔自動預設為 0。
     #[serde(default)]
     pub solid_offset: u64,
+    /// Delta 模式下參考的基準檔案相對路徑；舊版封存檔自動預設為 None。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delta_base: Option<String>,
 }
 
 fn default_true() -> bool {

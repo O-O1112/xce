@@ -22,7 +22,7 @@ import initWasm, {
       cta_star: "給我們 Star",
       hero_trust: "支援 Windows / Linux / macOS · 繁體中文 / English 雙語切換 · MIT 開源授權",
       m1_label: "enwik9（1.00 GB 維基百科 XML）",
-      m1_note: "壓縮率 21.98% · 比官方 ZIP 小 102.83 MB",
+      m1_note: "壓縮率 19.85% · 比官方 ZIP 小 124.06 MB",
       m4_left: "加密 + 防壞軌",
       m4_right: "主流格式解壓",
       bench_title: "本機 Release 實測數據",
@@ -98,7 +98,7 @@ import initWasm, {
       cta_star: "Star on GitHub",
       hero_trust: "Windows / Linux / macOS · Traditional Chinese & English · MIT License",
       m1_label: "enwik9 (1.00 GB Wikipedia XML)",
-      m1_note: "21.98% ratio · 102.83 MB smaller than official ZIP",
+      m1_note: "19.85% ratio · 124.06 MB smaller than official ZIP",
       m4_left: "Vault + Recovery",
       m4_right: "Format Support",
       bench_title: "Local Release Benchmarks",
@@ -217,7 +217,8 @@ import initWasm, {
     { name: "XCE Fast (Zstd-3)", ratio: 0.3206, packMBs: 100.5, unpackMBs: 572.5 },
     { name: "Official ZIP", ratio: 0.3226, packMBs: 36.0, unpackMBs: 260.0 },
     { name: "XCE Balanced (Zstd-9)", ratio: 0.2950, packMBs: 29.6, unpackMBs: 520.0 },
-    { name: "XCE Ultra (LZMA2 ×4)", ratio: 0.2198, packMBs: 3.77, unpackMBs: 95.0 }
+    { name: "XCE Ultra v0.3 (LZMA2 ×4)", ratio: 0.2198, packMBs: 3.77, unpackMBs: 95.0 },
+    { name: "XCE Ultra v0.6 (WRT+PPMd7)", ratio: 0.1985, packMBs: 2.61, unpackMBs: 6.76 }
   ];
 
   function renderSimulator() {

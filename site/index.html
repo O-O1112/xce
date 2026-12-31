@@ -6,7 +6,7 @@
   <title>XCE — 極限自適應壓縮引擎 | 官方網站與零上傳線上版</title>
   <meta name="description" content="以 100% 純 Rust 打造的跨平台無損壓縮工具：Win11 Fluent 桌面版、App Freezer 應用冷凍庫、XChaCha20-Poly1305 加密保險箱、主流格式解壓與零上傳瀏覽器線上體驗台。" />
   <meta property="og:title" content="XCE — eXtreme Compression Engine" />
-  <meta property="og:description" content="enwik9 1GB 贏過官方 ZIP 102.83 MB、Gemini 桌面版省下 76.3%、100% 本地瀏覽器零上傳體驗。" />
+  <meta property="og:description" content="enwik9 1GB 突破 200 MB（198.53 MB，贏過官方 ZIP 124.06 MB）、Gemini 桌面版省下 78.8%、100% 本地瀏覽器零上傳體驗。" />
   <meta property="og:type" content="website" />
   <meta name="theme-color" content="#000000" />
   <link rel="stylesheet" href="styles.css" />
@@ -21,7 +21,7 @@
           </svg>
         </span>
         <span class="brand-name">XCE</span>
-        <span class="version-pill" id="nav-version">v0.5.0</span>
+        <span class="version-pill" id="nav-version">v0.6.0</span>
       </a>
       <nav class="nav-links" aria-label="Primary">
         <a href="#benchmarks" data-i18n="nav_bench">實測數據</a>
@@ -58,14 +58,14 @@
         <div class="hero-panel">
           <div class="metric-card highlight">
             <span class="metric-label" data-i18n="m1_label">enwik9（1.00 GB 維基百科 XML）</span>
-            <strong class="metric-value cyan">219.76 MB</strong>
-            <span class="metric-note" data-i18n="m1_note">壓縮率 21.98% · 比官方 ZIP 小 102.83 MB</span>
+            <strong class="metric-value cyan">198.53 MB</strong>
+            <span class="metric-note" data-i18n="m1_note">壓縮率 19.85% · 比官方 ZIP 小 124.06 MB</span>
           </div>
           <div class="metric-row">
             <div class="metric-card">
               <span class="metric-label">Gemini App Freezer</span>
-              <strong class="metric-value green">-76.3%</strong>
-              <span class="metric-note">832.58 → 197.71 MB</span>
+              <strong class="metric-value green">-78.8%</strong>
+              <span class="metric-note">840.81 → 178.34 MB</span>
             </div>
             <div class="metric-card">
               <span class="metric-label">agent-bento.exe</span>
@@ -118,18 +118,26 @@
             </thead>
             <tbody>
               <tr>
-                <td><strong>Gemini Desktop</strong> <span class="tag">App Freezer</span></td>
-                <td>832.58 MB</td>
-                <td class="green"><strong>197.71 MB</strong></td>
-                <td><strong>23.75%</strong> (-76.3%)</td>
-                <td>Ultra + Solid</td>
-                <td>239.43 s</td>
+                <td><strong>Gemini Desktop</strong> <span class="tag">v0.6.0</span></td>
+                <td>840.81 MB</td>
+                <td class="green"><strong>178.34 MB</strong></td>
+                <td><strong>21.21%</strong> (-78.8%)</td>
+                <td>Ultra + Solid (Multi-Axis)</td>
+                <td>254.39 s</td>
               </tr>
               <tr>
                 <td><strong>enwik9 XML</strong> (1.00 GB)</td>
                 <td>1,000.00 MB</td>
-                <td class="cyan"><strong>219.76 MB</strong></td>
-                <td><strong>21.98%</strong> (-102.8 MB vs ZIP)</td>
+                <td class="cyan"><strong>198.53 MB</strong></td>
+                <td><strong>19.85%</strong> (-124.1 MB vs ZIP)</td>
+                <td>Ultra (WRT+PPMd7)</td>
+                <td>383.23 s</td>
+              </tr>
+              <tr>
+                <td><strong>enwik9 XML</strong> (v0.3 ref)</td>
+                <td>1,000.00 MB</td>
+                <td>219.76 MB</td>
+                <td>21.98% (-102.8 MB vs ZIP)</td>
                 <td>Ultra ×4 LZMA2-9e</td>
                 <td>265.42 s</td>
               </tr>
