@@ -12,7 +12,9 @@ pub mod codec_precomp;
 pub mod codec_rawmedia;
 pub mod codec_zstd;
 pub mod constants;
+pub mod crypto;
 pub mod dedup;
+pub mod foreign;
 pub mod format;
 pub mod i18n;
 pub mod recovery;
@@ -31,13 +33,16 @@ use walkdir::WalkDir;
 use crate::classifier::{classify_file, has_zlib_or_gzip_signature, FileClass};
 use crate::codec_zstd::Mode;
 use crate::constants::{
-    CHUNK_SIZE, FLAG_RECOVERY, FLAG_SOLID, FLAG_STREAM, PROBE_SIZE, STREAM_FRAME_CHUNK,
-    STREAM_FRAME_EOF, STREAM_FRAME_FILE_END, STREAM_FRAME_FILE_START, ULTRA_CHUNK_SIZE,
+    CHUNK_SIZE, FLAG_ENCRYPTED, FLAG_RECOVERY, FLAG_SOLID, FLAG_STREAM, PROBE_SIZE,
+    STREAM_FRAME_CHUNK, STREAM_FRAME_EOF, STREAM_FRAME_FILE_END, STREAM_FRAME_FILE_START,
+    ULTRA_CHUNK_SIZE,
 };
+use crate::crypto::{CryptoContext, CryptoHeader, CRYPTO_HEADER_LEN};
 use crate::format::{
-    read_chunk, read_header, read_index, safe_join, write_chunk, write_header_with_flags,
-    write_index_and_footer, write_stream_chunk, write_stream_eof, write_stream_file_end,
-    write_stream_file_start, AppMeta, ArchiveIndex, ChunkRef, CodecId, FileEntry,
+    read_chunk_enc, read_header, read_index_with_password, safe_join, write_chunk_enc,
+    write_header_with_flags, write_index_and_footer_enc, write_stream_chunk, write_stream_eof,
+    write_stream_file_end, write_stream_file_start, AppMeta, ArchiveIndex, ChunkRef, CodecId,
+    FileEntry,
 };
 use crate::recovery::append_recovery_section;
 
@@ -570,6 +575,36 @@ pub fn pack_paths_with_meta(
     show_progress: bool,
     app_meta: Option<AppMeta>,
 ) -> Result<PackStats> {
+    pack_paths_full(
+        inputs,
+        output,
+        mode,
+        threads,
+        enable_dedup,
+        enable_solid,
+        recovery_percent,
+        time_budget_secs,
+        show_progress,
+        app_meta,
+        None,
+    )
+}
+
+/// 支援密碼保護（`XChaCha20-Poly1305` + `Argon2id`）與 `AppMeta` 的完整封存 API。
+#[allow(clippy::too_many_arguments)]
+pub fn pack_paths_full(
+    inputs: &[PathBuf],
+    output: &Path,
+    mode: Mode,
+    threads: u32,
+    enable_dedup: bool,
+    enable_solid: bool,
+    recovery_percent: u8,
+    time_budget_secs: u64,
+    show_progress: bool,
+    app_meta: Option<AppMeta>,
+    password: Option<&str>,
+) -> Result<PackStats> {
     let t0 = Instant::now();
     let deadline = if mode == Mode::Max && time_budget_secs > 0 {
         Some(t0 + Duration::from_secs(time_budget_secs))
@@ -609,6 +644,15 @@ pub fn pack_paths_with_meta(
         ProgressBar::hidden()
     };
 
+    let crypto_header = match password {
+        Some(pw) if !pw.is_empty() => Some(CryptoHeader::generate_default()?),
+        _ => None,
+    };
+    let crypto_ctx = match (&crypto_header, password) {
+        (Some(hdr), Some(pw)) => Some(CryptoContext::derive(pw, hdr)?),
+        _ => None,
+    };
+
     let out_file = File::create(output)
         .with_context(|| format!("無法建立輸出檔: {}", output.display()))?;
     let mut writer = BufWriter::new(out_file);
@@ -619,7 +663,14 @@ pub fn pack_paths_with_meta(
     if enable_solid {
         flags |= FLAG_SOLID;
     }
+    if crypto_header.is_some() {
+        flags |= FLAG_ENCRYPTED;
+    }
     let mut offset = write_header_with_flags(&mut writer, flags)?;
+    if let Some(hdr) = &crypto_header {
+        hdr.write_to(&mut writer)?;
+        offset += CRYPTO_HEADER_LEN as u64;
+    }
 
     let chunk_cap = match mode {
         Mode::Ultra => ULTRA_CHUNK_SIZE,
@@ -691,13 +742,14 @@ pub fn pack_paths_with_meta(
                 if show_progress { Some(&pb) } else { None },
                 &pf.rel_path,
             )?;
-            let (cref, next_off) = write_chunk(
+            let (cref, next_off) = write_chunk_enc(
                 &mut writer,
                 offset,
                 codec,
                 data.len() as u64,
                 &file_hash,
                 &payload,
+                crypto_ctx.as_ref(),
             )?;
             offset = next_off;
             raw_total += data.len() as u64;
@@ -741,13 +793,14 @@ pub fn pack_paths_with_meta(
                 if show_progress { Some(&pb) } else { None },
                 &label_msg,
             )?;
-            let (cref, next_off) = write_chunk(
+            let (cref, next_off) = write_chunk_enc(
                 &mut writer,
                 offset,
                 codec,
                 merged.len() as u64,
                 &block_hash,
                 &payload,
+                crypto_ctx.as_ref(),
             )?;
             offset = next_off;
             raw_total += merged.len() as u64;
@@ -871,13 +924,14 @@ pub fn pack_paths_with_meta(
                     file_hasher.update(slice);
                     file_raw += raw_len as u64;
                     used_codecs.insert(codec.label());
-                    let (cref, next_off) = write_chunk(
+                    let (cref, next_off) = write_chunk_enc(
                         &mut writer,
                         offset,
                         codec,
                         raw_len as u64,
                         &chunk_hash,
                         &payload,
+                        crypto_ctx.as_ref(),
                     )?;
                     offset = next_off;
                     comp_total += cref.comp_len;
@@ -957,13 +1011,14 @@ pub fn pack_paths_with_meta(
                     };
                     used_codecs.insert(codec.label());
 
-                    let (cref, next_off) = write_chunk(
+                    let (cref, next_off) = write_chunk_enc(
                         &mut writer,
                         offset,
                         codec,
                         slice.len() as u64,
                         &chunk_hash,
                         &payload,
+                        crypto_ctx.as_ref(),
                     )?;
                     offset = next_off;
                     comp_total += cref.comp_len;
@@ -993,7 +1048,7 @@ pub fn pack_paths_with_meta(
     }
 
     let index = ArchiveIndex::with_app(entries, app_meta);
-    write_index_and_footer(&mut writer, offset, &index, threads)?;
+    write_index_and_footer_enc(&mut writer, offset, &index, threads, crypto_ctx.as_ref())?;
     writer.flush()?;
     drop(writer);
 
@@ -1264,26 +1319,40 @@ pub fn unpack_stream<R: Read>(reader: &mut R, out_dir: &Path) -> Result<(usize, 
     Ok((files_done, bytes_done, t0.elapsed().as_secs_f64()))
 }
 
+/// 快速檢查 `.xce` 封存檔檔頭是否設有 `FLAG_ENCRYPTED`。
+pub fn is_encrypted_archive(archive: &Path) -> Result<bool> {
+    let f = File::open(archive)
+        .with_context(|| format!("無法開啟封存檔: {}", archive.display()))?;
+    let mut r = BufReader::new(f);
+    let (_ver, flags) = read_header(&mut r)?;
+    Ok((flags & FLAG_ENCRYPTED) != 0)
+}
+
 pub fn list_archive(archive: &Path) -> Result<ArchiveIndex> {
+    list_archive_with_password(archive, None)
+}
+
+pub fn list_archive_with_password(archive: &Path, password: Option<&str>) -> Result<ArchiveIndex> {
     let f = File::open(archive)
         .with_context(|| format!("無法開啟封存檔: {}", archive.display()))?;
     let mut reader = BufReader::new(f);
-    read_index(&mut reader)
+    read_index_with_password(&mut reader, password).map(|(idx, _)| idx)
 }
 
-/// 讀取並驗證指定偏移的 Chunk（含單區塊 Solid 解壓快取，避免重複解壓同一個 Solid 區塊）。
+/// 讀取並驗證指定偏移的 Chunk（含單區塊 Solid 解壓快取與選填 AEAD 解密）。
 fn load_verified_chunk<'a>(
     reader: &mut BufReader<File>,
     cref: &ChunkRef,
     entry_path: &str,
     cache: &'a mut Option<(u64, Vec<u8>)>,
+    crypto: Option<&CryptoContext>,
 ) -> Result<&'a [u8]> {
     let cache_hit = cache
         .as_ref()
         .map(|(off, _)| *off == cref.offset)
         .unwrap_or(false);
     if !cache_hit {
-        let chunk = read_chunk(reader, cref.offset)?;
+        let chunk = read_chunk_enc(reader, cref.offset, crypto)?;
         if chunk.raw_len != cref.raw_len {
             bail!("{entry_path} 的區塊長度紀錄不一致");
         }
@@ -1301,11 +1370,18 @@ fn load_verified_chunk<'a>(
 }
 
 pub fn verify_archive(archive: &Path) -> Result<(usize, u64, f64)> {
+    verify_archive_with_password(archive, None)
+}
+
+pub fn verify_archive_with_password(
+    archive: &Path,
+    password: Option<&str>,
+) -> Result<(usize, u64, f64)> {
     let t0 = Instant::now();
     let f = File::open(archive)
         .with_context(|| format!("無法開啟封存檔: {}", archive.display()))?;
     let mut reader = BufReader::new(f);
-    let index = read_index(&mut reader)?;
+    let (index, crypto) = read_index_with_password(&mut reader, password)?;
 
     let mut total_bytes = 0u64;
     let mut cache: Option<(u64, Vec<u8>)> = None;
@@ -1318,7 +1394,13 @@ pub fn verify_archive(archive: &Path) -> Result<(usize, u64, f64)> {
             if entry.chunks.len() != 1 {
                 bail!("Solid 項目 chunk 數量異常：{}", entry.rel_path);
             }
-            let block = load_verified_chunk(&mut reader, &entry.chunks[0], &entry.rel_path, &mut cache)?;
+            let block = load_verified_chunk(
+                &mut reader,
+                &entry.chunks[0],
+                &entry.rel_path,
+                &mut cache,
+                crypto.as_ref(),
+            )?;
             let start = entry.solid_offset as usize;
             let end = start
                 .checked_add(entry.orig_size as usize)
@@ -1331,7 +1413,13 @@ pub fn verify_archive(archive: &Path) -> Result<(usize, u64, f64)> {
             got_len = slice.len() as u64;
         } else {
             for cref in &entry.chunks {
-                let decoded = load_verified_chunk(&mut reader, cref, &entry.rel_path, &mut cache)?;
+                let decoded = load_verified_chunk(
+                    &mut reader,
+                    cref,
+                    &entry.rel_path,
+                    &mut cache,
+                    crypto.as_ref(),
+                )?;
                 file_hasher.update(decoded);
                 got_len += decoded.len() as u64;
             }
@@ -1356,11 +1444,20 @@ pub fn verify_archive(archive: &Path) -> Result<(usize, u64, f64)> {
 }
 
 pub fn unpack_archive(archive: &Path, out_dir: &Path, show_progress: bool) -> Result<(usize, u64, f64)> {
+    unpack_archive_with_password(archive, out_dir, show_progress, None)
+}
+
+pub fn unpack_archive_with_password(
+    archive: &Path,
+    out_dir: &Path,
+    show_progress: bool,
+    password: Option<&str>,
+) -> Result<(usize, u64, f64)> {
     let t0 = Instant::now();
     let f = File::open(archive)
         .with_context(|| format!("無法開啟封存檔: {}", archive.display()))?;
     let mut reader = BufReader::new(f);
-    let index = read_index(&mut reader)?;
+    let (index, crypto) = read_index_with_password(&mut reader, password)?;
 
     fs::create_dir_all(out_dir)?;
     let total_raw: u64 = index.entries.iter().map(|e| e.orig_size).sum();
@@ -1393,7 +1490,13 @@ pub fn unpack_archive(archive: &Path, out_dir: &Path, show_progress: bool) -> Re
             if entry.chunks.len() != 1 {
                 bail!("Solid 項目 chunk 數量異常：{}", entry.rel_path);
             }
-            let block = load_verified_chunk(&mut reader, &entry.chunks[0], &entry.rel_path, &mut cache)?;
+            let block = load_verified_chunk(
+                &mut reader,
+                &entry.chunks[0],
+                &entry.rel_path,
+                &mut cache,
+                crypto.as_ref(),
+            )?;
             let start = entry.solid_offset as usize;
             let end = start
                 .checked_add(entry.orig_size as usize)
@@ -1407,7 +1510,13 @@ pub fn unpack_archive(archive: &Path, out_dir: &Path, show_progress: bool) -> Re
             pb.inc(slice.len() as u64);
         } else {
             for cref in &entry.chunks {
-                let decoded = load_verified_chunk(&mut reader, cref, &entry.rel_path, &mut cache)?;
+                let decoded = load_verified_chunk(
+                    &mut reader,
+                    cref,
+                    &entry.rel_path,
+                    &mut cache,
+                    crypto.as_ref(),
+                )?;
                 out_f.write_all(decoded)?;
                 file_hasher.update(decoded);
                 pb.inc(decoded.len() as u64);
@@ -1427,7 +1536,20 @@ pub fn unpack_archive(archive: &Path, out_dir: &Path, show_progress: bool) -> Re
 
 /// 以 Reed-Solomon 恢復記錄修復損壞的封存檔，並自動執行完整 verify。
 pub fn repair_and_verify(damaged: &Path, repaired: &Path) -> Result<(usize, u64, usize)> {
+    repair_and_verify_with_password(damaged, repaired, None)
+}
+
+/// 支援修復加密封存檔（先修復密文再依是否有提供密碼決定是否重驗內容）。
+pub fn repair_and_verify_with_password(
+    damaged: &Path,
+    repaired: &Path,
+    password: Option<&str>,
+) -> Result<(usize, u64, usize)> {
     let (repaired_shards, main_len) = recovery::repair_file(damaged, repaired)?;
-    let (files, _bytes, _secs) = verify_archive(repaired)?;
+    let encrypted = is_encrypted_archive(repaired).unwrap_or(false);
+    if encrypted && password.is_none() {
+        return Ok((repaired_shards, main_len, 0));
+    }
+    let (files, _bytes, _secs) = verify_archive_with_password(repaired, password)?;
     Ok((repaired_shards, main_len, files))
 }

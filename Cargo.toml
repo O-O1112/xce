@@ -1,6 +1,6 @@
 [package]
 name = "xce"
-version = "0.4.1"
+version = "0.5.0"
 edition = "2021"
 description = "Adaptive lossless-first extreme compressor (CLI + GUI, pure Rust core)"
 
@@ -14,23 +14,36 @@ path = "src/bin/xce_gui.rs"
 
 [dependencies]
 anyhow = "1"
+argon2 = "0.6"
 blake3 = "1"
+chacha20poly1305 = "0.11"
 clap = { version = "4", features = ["derive"] }
 eframe = { version = "0.38", default-features = false, features = ["default_fonts", "clipboard", "glow", "x11", "wayland"] }
 # Pure-Rust deflate/zlib/gzip backend for lossless precomp stream unpacking
 flate2 = "1"
+getrandom = "0.3"
 indicatif = "0.17"
 # Microsoft Rust port of Dropbox Lepton lossless JPEG compressor (zero C deps; pinned for rustc 1.89+)
 lepton_jpeg = "=0.5.8"
 # Pure-Rust LZMA2 encoder/decoder for Ultra archival mode (zero C deps)
-lzma-rust2 = { version = "0.27", default-features = false, features = ["std", "encoder", "optimization"] }
+lzma-rust2 = { version = "0.27", default-features = false, features = ["std", "encoder", "optimization", "xz"] }
 reed-solomon-erasure = "6"
 # Native OS file picker (Windows File Explorer / macOS Finder / Linux GTK)
 rfd = "0.15"
+rpassword = "8.0"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
+sevenz-rust2 = { version = "0.30", default-features = false, features = ["aes256", "bzip2", "ppmd", "deflate", "lz4"] }
+tar = "0.4"
+unrar-rs = { version = "0.16", optional = true, default-features = false, features = ["crypto-rust"] }
 walkdir = "2"
+zeroize = "1.9"
+zip = { version = "9.10", default-features = false, features = ["aes-crypto", "deflate-flate2", "bzip2", "lzma", "xz", "zstd"] }
 zstd = { version = "0.13", features = ["zstdmt"] }
+
+[features]
+default = []
+rar = ["dep:unrar-rs"]
 
 [profile.release]
 opt-level = 3

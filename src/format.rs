@@ -6,9 +6,10 @@ use serde::{Deserialize, Serialize};
 
 use crate::codec_zstd;
 use crate::constants::{
-    APP_NAME, FILE_MAGIC, FOOTER_MAGIC, FORMAT_VERSION, STREAM_FRAME_CHUNK, STREAM_FRAME_EOF,
-    STREAM_FRAME_FILE_END, STREAM_FRAME_FILE_START,
+    APP_NAME, FILE_MAGIC, FLAG_ENCRYPTED, FOOTER_MAGIC, FORMAT_VERSION, STREAM_FRAME_CHUNK,
+    STREAM_FRAME_EOF, STREAM_FRAME_FILE_END, STREAM_FRAME_FILE_START,
 };
+use crate::crypto::{CryptoContext, CryptoHeader, CRYPTO_HEADER_LEN, ERR_PASSWORD_REQUIRED};
 use crate::recovery::try_read_recovery_meta;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -226,6 +227,36 @@ pub fn read_header<R: Read>(r: &mut R) -> Result<(u16, u16)> {
     Ok((version, flags))
 }
 
+fn chunk_aad(offset: u64, codec: CodecId, raw_len: u64, raw_blake3: &[u8; 32]) -> [u8; 49] {
+    let mut aad = [0u8; 49];
+    aad[0..8].copy_from_slice(&offset.to_le_bytes());
+    aad[8] = codec as u8;
+    aad[9..17].copy_from_slice(&raw_len.to_le_bytes());
+    aad[17..49].copy_from_slice(raw_blake3);
+    aad
+}
+
+/// 寫入單一 Chunk（選填 `CryptoContext` 進行 XChaCha20-Poly1305 AEAD 加密）。
+pub fn write_chunk_enc<W: Write>(
+    w: &mut W,
+    offset: u64,
+    codec: CodecId,
+    raw_len: u64,
+    raw_blake3: &[u8; 32],
+    payload: &[u8],
+    crypto: Option<&CryptoContext>,
+) -> Result<(ChunkRef, u64)> {
+    let owned;
+    let body: &[u8] = if let Some(ctx) = crypto {
+        let aad = chunk_aad(offset, codec, raw_len, raw_blake3);
+        owned = ctx.encrypt(payload, &aad)?;
+        &owned
+    } else {
+        payload
+    };
+    write_chunk(w, offset, codec, raw_len, raw_blake3, body)
+}
+
 /// 寫入單一 Chunk，回傳 (ChunkRef, 新檔案偏移量)。
 pub fn write_chunk<W: Write>(
     w: &mut W,
@@ -272,7 +303,20 @@ pub fn read_chunk<R: Read + Seek>(r: &mut R, offset: u64) -> Result<RawChunk> {
 
     let codec = CodecId::from_u8(codec_b[0])?;
     let raw_len = u64::from_le_bytes(raw_len_b);
-    let comp_len = u64::from_le_bytes(comp_len_b) as usize;
+    let comp_len_u64 = u64::from_le_bytes(comp_len_b);
+    let file_end = r.seek(SeekFrom::End(0))?;
+    let payload_start = offset
+        .checked_add(49)
+        .ok_or_else(|| anyhow::anyhow!("區塊偏移量溢位"))?;
+    let payload_end = payload_start
+        .checked_add(comp_len_u64)
+        .ok_or_else(|| anyhow::anyhow!("區塊壓縮長度溢位"))?;
+    if payload_end > file_end {
+        bail!("區塊壓縮長度超出檔案範圍（可能已損壞）");
+    }
+    let comp_len = usize::try_from(comp_len_u64)
+        .map_err(|_| anyhow::anyhow!("區塊壓縮長度超出平台上限"))?;
+    r.seek(SeekFrom::Start(payload_start))?;
     let mut payload = vec![0u8; comp_len];
     r.read_exact(&mut payload)?;
 
@@ -282,6 +326,48 @@ pub fn read_chunk<R: Read + Seek>(r: &mut R, offset: u64) -> Result<RawChunk> {
         raw_blake3: hash_b,
         payload,
     })
+}
+
+/// 從目前偏移讀取一個完整的 Chunk（若提供 `CryptoContext` 則驗證並解密）。
+pub fn read_chunk_enc<R: Read + Seek>(
+    r: &mut R,
+    offset: u64,
+    crypto: Option<&CryptoContext>,
+) -> Result<RawChunk> {
+    let mut chunk = read_chunk(r, offset)?;
+    if let Some(ctx) = crypto {
+        let aad = chunk_aad(offset, chunk.codec, chunk.raw_len, &chunk.raw_blake3);
+        chunk.payload = ctx.decrypt(&chunk.payload, &aad)?;
+    }
+    Ok(chunk)
+}
+
+/// 寫入 Central Index 與 Footer（支援選填 XChaCha20-Poly1305 隱藏檔名與中繼資料）。
+pub fn write_index_and_footer_enc<W: Write>(
+    w: &mut W,
+    index_offset: u64,
+    index: &ArchiveIndex,
+    threads: u32,
+    crypto: Option<&CryptoContext>,
+) -> Result<()> {
+    if let Some(ctx) = crypto {
+        let raw_json = serde_json::to_vec(index)?;
+        let hash = *blake3::hash(&raw_json).as_bytes();
+        let comp = codec_zstd::compress(&raw_json, 3, threads)?;
+        let mut inner = Vec::with_capacity(8 + 32 + comp.len());
+        inner.extend_from_slice(&(raw_json.len() as u64).to_le_bytes());
+        inner.extend_from_slice(&hash);
+        inner.extend_from_slice(&comp);
+        let encrypted = ctx.encrypt(&inner, b"XCE_INDEX_V1")?;
+        w.write_all(&(encrypted.len() as u64).to_le_bytes())?;
+        w.write_all(&0u64.to_le_bytes())?;
+        w.write_all(&[0u8; 32])?;
+        w.write_all(&encrypted)?;
+        w.write_all(&index_offset.to_le_bytes())?;
+        w.write_all(FOOTER_MAGIC)?;
+        return Ok(());
+    }
+    write_index_and_footer(w, index_offset, index, threads)
 }
 
 /// 寫入 Central Index 與 Footer。
@@ -307,12 +393,36 @@ pub fn write_index_and_footer<W: Write>(
 
 /// 從檔尾讀取並驗證 Central Index（自動兼容附加了 `REC!` 恢復記錄的封存檔）。
 pub fn read_index<R: Read + Seek>(r: &mut R) -> Result<ArchiveIndex> {
+    read_index_with_password(r, None).map(|(idx, _)| idx)
+}
+
+/// 讀取並驗證 Central Index（加密封存檔需提供密碼，並回傳衍生之 `CryptoContext`）。
+pub fn read_index_with_password<R: Read + Seek>(
+    r: &mut R,
+    password: Option<&str>,
+) -> Result<(ArchiveIndex, Option<CryptoContext>)> {
     let rec_meta = try_read_recovery_meta(r)?;
     r.seek(SeekFrom::Start(0))?;
-    let _ = read_header(r)?;
+    let (_, flags) = read_header(r)?;
+    let encrypted = (flags & FLAG_ENCRYPTED) != 0;
+    let min_data_off = if encrypted {
+        8 + CRYPTO_HEADER_LEN as u64
+    } else {
+        8
+    };
+    let crypto = if encrypted {
+        let Some(pw) = password else {
+            bail!("{ERR_PASSWORD_REQUIRED}");
+        };
+        let hdr = CryptoHeader::read_from(r)?;
+        Some(CryptoContext::derive(pw, &hdr)?)
+    } else {
+        None
+    };
+
     let total_len = r.seek(SeekFrom::End(0))?;
     let logical_len = rec_meta.map(|m| m.main_len).unwrap_or(total_len);
-    if logical_len < 8 + 12 || logical_len > total_len {
+    if logical_len < min_data_off + 12 || logical_len > total_len {
         bail!("封存檔過短或主體長度異常");
     }
 
@@ -325,7 +435,7 @@ pub fn read_index<R: Read + Seek>(r: &mut R) -> Result<ArchiveIndex> {
         bail!("封存檔尾端 magic 無效，檔案可能未寫完或已損壞");
     }
     let idx_offset = u64::from_le_bytes(idx_off_b);
-    if idx_offset < 8 || idx_offset >= logical_len - 12 {
+    if idx_offset < min_data_off || idx_offset >= logical_len - 12 {
         bail!("封存檔索引偏移量異常: {idx_offset}");
     }
 
@@ -337,18 +447,41 @@ pub fn read_index<R: Read + Seek>(r: &mut R) -> Result<ArchiveIndex> {
     r.read_exact(&mut raw_len_b)?;
     r.read_exact(&mut hash_b)?;
 
-    let comp_len = u64::from_le_bytes(comp_len_b) as usize;
-    let raw_len = u64::from_le_bytes(raw_len_b) as usize;
-    let mut comp = vec![0u8; comp_len];
-    r.read_exact(&mut comp)?;
+    let comp_len_u64 = u64::from_le_bytes(comp_len_b);
+    let blob_start = idx_offset
+        .checked_add(48)
+        .ok_or_else(|| anyhow::anyhow!("索引偏移量溢位"))?;
+    let blob_end = blob_start
+        .checked_add(comp_len_u64)
+        .ok_or_else(|| anyhow::anyhow!("索引長度溢位"))?;
+    if blob_end > logical_len - 12 {
+        bail!("索引壓縮長度超出主體範圍（可能已損壞）");
+    }
+    let comp_len = usize::try_from(comp_len_u64)
+        .map_err(|_| anyhow::anyhow!("索引長度超出平台上限"))?;
+    let mut blob = vec![0u8; comp_len];
+    r.read_exact(&mut blob)?;
+
+    let (raw_len, expected_hash, comp) = if let Some(ctx) = &crypto {
+        let plain = ctx.decrypt(&blob, b"XCE_INDEX_V1")?;
+        if plain.len() < 8 + 32 {
+            bail!("加密索引結構異常");
+        }
+        let rl = u64::from_le_bytes(plain[0..8].try_into().unwrap()) as usize;
+        let mut h = [0u8; 32];
+        h.copy_from_slice(&plain[8..40]);
+        (rl, h, plain[40..].to_vec())
+    } else {
+        (u64::from_le_bytes(raw_len_b) as usize, hash_b, blob)
+    };
 
     let raw_json = codec_zstd::decompress(&comp, raw_len)?;
     let actual = *blake3::hash(&raw_json).as_bytes();
-    if actual != hash_b {
+    if actual != expected_hash {
         bail!("Central Index BLAKE3 校驗失敗，索引表已損壞");
     }
     let index: ArchiveIndex = serde_json::from_slice(&raw_json)?;
-    Ok(index)
+    Ok((index, crypto))
 }
 
 /// 防止 Zip Slip 路徑穿越攻擊，確保所有解壓路徑都落在 target_dir 內。

@@ -70,7 +70,16 @@ A portable, pure-Rust adaptive lossless compressor shipping **both a native Wind
 - **`xce-gui`** — Native desktop app (`eframe / egui`, no Node/WebView2/Electron required): Windows 11 Fluent Dark/Light themes, custom vector navigation & Fluent sliders, drag & drop, native File Explorer dialogs, **App Library (App Freezer)** tab, 5-level strength selector, Solid / FastCDC dedup / Reed-Solomon sliders, inspect table, one-click repair, and bilingual **`繁體中文 / English`** UI.
 - **`xce`** — Scriptable CLI + bilingual interactive terminal menu (when launched with no arguments), with `--stream` stdin/stdout piping, `--bandwidth <MB/s>` auto-tuning, and **`freeze` / `run` / `apps` / `cache`** App Freezer commands.
 
-## App Freezer (`v0.4.0` — Freeze & Click-to-Launch Portable Apps)
+## Encrypted Vault & Universal Format Extraction (`v0.5.0`)
+- **Military-Grade Encrypted Vault** (`XChaCha20-Poly1305` + `Argon2id` + `zeroize`, `FLAG_ENCRYPTED = 0x0008`):
+  - Encrypts **every chunk payload AND the entire filename index** (hides file count, names, sizes, and `AppMeta`).
+  - Fully compatible with **`Reed-Solomon REC!`** recovery records (repair ciphertext shards first, then decrypt & verify).
+  - Strict bounds & overflow checks in chunk/index readers reject corrupted lengths cleanly with zero panics.
+  - CLI `--password-prompt` (hidden terminal input) or `XCE_PASSWORD` env var; GUI masked password cards on Pack, Unpack, and Inspect pages.
+- **Universal Format Extraction & Inspection** (all guarded by `safe_join` Zip Slip protection):
+  - **`.zip`** (including ZipCrypto / AES passwords), **`.7z`** (pure-Rust `sevenz-rust2`, AES-256 passwords), **`.tar` / `.tar.gz` / `.tgz` / `.tar.zst` / `.tar.xz`** (reuses `flate2`, `zstd`, `lzma-rust2`), and optional **`.rar`** (`cargo build --release --features rar`).
+
+## App Freezer (`v0.4.1` — Freeze & Click-to-Launch Portable Apps)
 - **Pack Once, Launch Anytime**: freeze portable app folders (`Ultra` / `Balanced` + `Solid` + `FastCDC`) into compact `.xce` archives with embedded `AppMeta` (100% backward-compatible with `v0.1`–`v0.3` archives).
 - **Dual Launch Entry**: double-click a Windows **`.lnk` Desktop shortcut** (runs `xce-gui.exe --run` with **zero console flash**) or click **Launch** inside the GUI **Apps** tab — both share `xce run`.
 - **LRU Warm Cache**: default **`2.00 GB` / `7 days`** retention (adjustable in Settings) so frequently used apps launch instantaneously, while idle unlocked caches auto-prune (active PID lockfile prevents evicting running apps).
@@ -127,6 +136,14 @@ xce apps
 xce run MyPortableApp.xce
 xce cache --status
 xce cache --prune
+
+# Encrypted vault (hides filenames & works with Reed-Solomon REC!)
+xce pack ./secret_dir -o vault.xce --mode ultra --recovery 10 --password-prompt
+xce unpack vault.xce -o ./restored --password-prompt
+
+# Extract & inspect mainstream formats seamlessly
+xce list bundle.7z
+xce unpack archive.tar.gz -o ./extracted
 ```
 
 > **Windows PowerShell 5.1 tip**: Use `cmd /c "xce.exe pack ... -o - --stream | xce.exe unpack - -o ... --stream"` for binary piping (PowerShell 5.1 converts piped stdout to text).

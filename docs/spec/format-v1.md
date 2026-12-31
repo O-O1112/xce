@@ -13,7 +13,7 @@
 | :--- | :---: | :--- |
 | `magic` | 4B | 固定 `XCE\x01` |
 | `version` | 2B | `u16 LE`，目前為 `1` |
-| `flags` | 2B | `0x0001 = FLAG_STREAM`, `0x0002 = FLAG_RECOVERY`, `0x0004 = FLAG_SOLID` |
+| `flags` | 2B | `0x0001 = FLAG_STREAM`, `0x0002 = FLAG_RECOVERY`, `0x0004 = FLAG_SOLID`, `0x0008 = FLAG_ENCRYPTED` |
 
 ### CodecId 定義
 | ID | 名稱 | 說明 |
@@ -55,3 +55,14 @@
 - `default_args`: 啟動預設參數陣列
 - `working_dir`: 相對工作目錄（空白則取 `entry_exe` 所在資料夾）
 - `overlay_save`: 是否啟用執行結束後的 Overlay 差異存檔保護（預設 `true`）
+
+## 5. 加密保險箱格式（`flags & 0x0008`，`v0.5.0`）
+當 `FLAG_ENCRYPTED` 啟用時，緊接 8B Header 寫入 **32B CryptoHeader**：
+- `kdf_id (u8)`: `1 = Argon2id`
+- `reserved (3B)`: 固定 `0`
+- `mem_kib (u32 LE)`: 預設 `65536`（64 MiB）
+- `iters (u32 LE)`: 預設 `3`
+- `lanes (u32 LE)`: 預設 `1`
+- `salt (16B)`: 每顆封存檔獨立 CSPRNG 隨機鹽值
+
+所有區塊 payload 與壓縮後的 `ArchiveIndex`（含 `raw_json_len`、`blake3` 與壓縮資料，完全隱藏檔名、檔案數與 `AppMeta`）皆以 **`XChaCha20-Poly1305` AEAD** 獨立 `24B` 隨機 nonce 加密，並綁定 AAD（偏移、codec、原始長度、hash）防區塊調換。可與 `REC!` Reed-Solomon 恢復記錄同時使用（先加密再附加恢復記錄）。

@@ -13,10 +13,13 @@ use xce::app_freezer::{
 };
 use xce::codec_zstd::{auto_mode_for_bandwidth, default_threads, Mode};
 use xce::constants::{APP_NAME, DEFAULT_EXT};
+use xce::foreign::{detect_foreign_format, extract_foreign, list_foreign};
 use xce::{
-    assoc, is_stream_archive, list_archive, pack_paths_budgeted, pack_stream, repair_and_verify,
-    unpack_archive, unpack_stream, verify_archive,
+    assoc, is_stream_archive, list_archive_with_password, pack_paths_full, pack_stream,
+    repair_and_verify_with_password, unpack_archive_with_password, unpack_stream,
+    verify_archive_with_password,
 };
+use zeroize::Zeroizing;
 
 #[derive(Parser)]
 #[command(
@@ -63,8 +66,11 @@ enum Commands {
         /// Enable portable streaming mode (no seek required; pairs with `-o -`)
         #[arg(long, default_value_t = false)]
         stream: bool,
+        /// Encrypt archive (XChaCha20-Poly1305 + Argon2id) by prompting securely for a password
+        #[arg(long, default_value_t = false)]
+        password_prompt: bool,
     },
-    /// Unpack an .xce archive or stream with full BLAKE3 verification (auto-detects stream format)
+    /// Unpack an .xce archive/stream or foreign format (.zip / .7z / .tar.* / .rar)
     Unpack {
         /// Archive path (use `-` to read a stream from stdin)
         archive: PathBuf,
@@ -74,16 +80,25 @@ enum Commands {
         /// Force reading as portable stream format
         #[arg(long, default_value_t = false)]
         stream: bool,
+        /// Prompt securely for decryption password (or set XCE_PASSWORD env var)
+        #[arg(long, default_value_t = false)]
+        password_prompt: bool,
     },
-    /// List archive entries, sizes, and codecs used
+    /// List archive entries, sizes, and codecs (.xce / .zip / .7z / .tar.* / .rar)
     List {
-        /// Archive path (.xce)
+        /// Archive path
         archive: PathBuf,
+        /// Prompt securely for decryption password (or set XCE_PASSWORD env var)
+        #[arg(long, default_value_t = false)]
+        password_prompt: bool,
     },
     /// Verify BLAKE3 integrity of every chunk and file in an archive
     Verify {
         /// Archive path (.xce)
         archive: PathBuf,
+        /// Prompt securely for decryption password (or set XCE_PASSWORD env var)
+        #[arg(long, default_value_t = false)]
+        password_prompt: bool,
     },
     /// Repair a corrupted .xce archive using its Reed-Solomon recovery record
     Repair {
@@ -92,6 +107,9 @@ enum Commands {
         /// Output repaired archive path (.xce)
         #[arg(short, long)]
         output: PathBuf,
+        /// Prompt securely for decryption password to re-verify encrypted archives
+        #[arg(long, default_value_t = false)]
+        password_prompt: bool,
     },
     /// Manage Windows global .xce file association and Explorer context menu (no admin required)
     Assoc {
@@ -167,6 +185,28 @@ enum Commands {
     },
 }
 
+fn resolve_password(prompt_flag: bool, confirm: bool) -> Result<Option<Zeroizing<String>>> {
+    if let Ok(env_pw) = std::env::var("XCE_PASSWORD") {
+        if !env_pw.is_empty() {
+            return Ok(Some(Zeroizing::new(env_pw)));
+        }
+    }
+    if !prompt_flag {
+        return Ok(None);
+    }
+    let pw = Zeroizing::new(rpassword::prompt_password("Password: ")?);
+    if pw.is_empty() {
+        anyhow::bail!("Password cannot be empty.");
+    }
+    if confirm {
+        let pw2 = Zeroizing::new(rpassword::prompt_password("Confirm password: ")?);
+        if *pw != *pw2 {
+            anyhow::bail!("Passwords do not match.");
+        }
+    }
+    Ok(Some(pw))
+}
+
 pub(crate) fn fmt_bytes(b: u64) -> String {
     const UNITS: [&str; 5] = ["B", "KB", "MB", "GB", "TB"];
     let mut val = b as f64;
@@ -200,16 +240,21 @@ fn main() -> Result<()> {
             time_budget,
             recovery,
             stream,
+            password_prompt,
         } => {
             let chosen_mode = mode
                 .or_else(|| bandwidth.map(auto_mode_for_bandwidth))
                 .unwrap_or(Mode::Fast);
             let n_threads = threads.unwrap_or_else(default_threads);
             let to_stdout = output.as_os_str() == "-";
+            let pw = resolve_password(password_prompt, true)?;
 
             if stream || to_stdout {
                 if recovery > 0 {
                     anyhow::bail!("--recovery is not supported in stream mode (--stream / -o -)");
+                }
+                if pw.is_some() {
+                    anyhow::bail!("Password encryption is not supported in --stream mode.");
                 }
                 if to_stdout {
                     let stdout = std::io::stdout();
@@ -250,7 +295,7 @@ fn main() -> Result<()> {
                 return Ok(());
             }
 
-            let stats = pack_paths_budgeted(
+            let stats = pack_paths_full(
                 &inputs,
                 &output,
                 chosen_mode,
@@ -260,6 +305,8 @@ fn main() -> Result<()> {
                 recovery,
                 time_budget,
                 true,
+                None,
+                pw.as_deref().map(String::as_str),
             )?;
             let ratio = if stats.raw_bytes == 0 {
                 100.0
@@ -268,8 +315,9 @@ fn main() -> Result<()> {
             };
             let spd = (stats.raw_bytes as f64 / 1e6) / stats.elapsed_secs.max(1e-6);
             println!(
-                "Packed [{} | {n_threads}T]: {} file(s)",
+                "Packed [{} | {n_threads}T{}]: {} file(s)",
                 chosen_mode.label(),
+                if pw.is_some() { " | encrypted" } else { "" },
                 stats.files
             );
             println!(
@@ -315,8 +363,22 @@ fn main() -> Result<()> {
             archive,
             output,
             stream,
+            password_prompt,
         } => {
+            let pw = resolve_password(password_prompt, false)?;
+            let pw_opt = pw.as_deref().map(String::as_str);
             let from_stdin = archive.as_os_str() == "-";
+            if !stream && !from_stdin && detect_foreign_format(&archive).is_some() {
+                let (fmt, files, bytes, secs) = extract_foreign(&archive, &output, pw_opt)?;
+                let spd = (bytes as f64 / 1e6) / secs.max(1e-6);
+                println!(
+                    "Extracted [{fmt_label}] {files} file(s) ({}) in {secs:.2} s ({spd:.1} MB/s) -> {}",
+                    fmt_bytes(bytes),
+                    output.display(),
+                    fmt_label = fmt.label()
+                );
+                return Ok(());
+            }
             let use_stream = stream || from_stdin || is_stream_archive(&archive).unwrap_or(false);
             let (files, bytes, secs) = if use_stream {
                 if from_stdin {
@@ -328,7 +390,7 @@ fn main() -> Result<()> {
                     unpack_stream(&mut r, &output)?
                 }
             } else {
-                unpack_archive(&archive, &output, true)?
+                unpack_archive_with_password(&archive, &output, true, pw_opt)?
             };
             let spd = (bytes as f64 / 1e6) / secs.max(1e-6);
             println!(
@@ -337,8 +399,52 @@ fn main() -> Result<()> {
                 output.display()
             );
         }
-        Commands::List { archive } => {
-            let index = list_archive(&archive)?;
+        Commands::List {
+            archive,
+            password_prompt,
+        } => {
+            let pw = resolve_password(password_prompt, false)?;
+            let pw_opt = pw.as_deref().map(String::as_str);
+            if detect_foreign_format(&archive).is_some() {
+                let (fmt, entries) = list_foreign(&archive, pw_opt)?;
+                println!("Format: {}", fmt.label());
+                println!(
+                    "{:<12} {:>12} {:>12} {:>8}  {}",
+                    "STATE", "ORIGINAL", "STORED", "RATIO", "PATH"
+                );
+                let mut sum_raw = 0u64;
+                let mut sum_comp = 0u64;
+                for e in &entries {
+                    sum_raw += e.orig_size;
+                    sum_comp += e.comp_size;
+                    let r = if e.orig_size == 0 {
+                        100.0
+                    } else {
+                        e.comp_size as f64 / e.orig_size as f64 * 100.0
+                    };
+                    println!(
+                        "{:<12} {:>12} {:>12} {:>7.2}%  {}",
+                        if e.encrypted { "encrypted" } else { "plain" },
+                        fmt_bytes(e.orig_size),
+                        fmt_bytes(e.comp_size),
+                        r,
+                        e.rel_path
+                    );
+                }
+                let total_r = if sum_raw == 0 {
+                    100.0
+                } else {
+                    sum_comp as f64 / sum_raw as f64 * 100.0
+                };
+                println!(
+                    "Total: {} file(s) | {} -> {} ({total_r:.2}%)",
+                    entries.len(),
+                    fmt_bytes(sum_raw),
+                    fmt_bytes(sum_comp)
+                );
+                return Ok(());
+            }
+            let index = list_archive_with_password(&archive, pw_opt)?;
             println!("Created by: {}", index.created_with);
             println!(
                 "{:<12} {:>12} {:>12} {:>8}  {}",
@@ -377,21 +483,40 @@ fn main() -> Result<()> {
                 fmt_bytes(sum_comp)
             );
         }
-        Commands::Verify { archive } => {
-            let (files, bytes, secs) = verify_archive(&archive)?;
+        Commands::Verify {
+            archive,
+            password_prompt,
+        } => {
+            let pw = resolve_password(password_prompt, false)?;
+            let (files, bytes, secs) =
+                verify_archive_with_password(&archive, pw.as_deref().map(String::as_str))?;
             let spd = (bytes as f64 / 1e6) / secs.max(1e-6);
             println!(
                 "OK: {files} file(s) ({}) passed full BLAKE3 verification in {secs:.2} s ({spd:.1} MB/s)",
                 fmt_bytes(bytes)
             );
         }
-        Commands::Repair { archive, output } => {
-            let (repaired_shards, main_len, files) = repair_and_verify(&archive, &output)?;
-            println!(
-                "Repaired & verified: reconstructed {repaired_shards} corrupted shard(s), body {} ({files} file(s)) -> {}",
-                fmt_bytes(main_len),
-                output.display()
-            );
+        Commands::Repair {
+            archive,
+            output,
+            password_prompt,
+        } => {
+            let pw = resolve_password(password_prompt, false)?;
+            let (repaired_shards, main_len, files) =
+                repair_and_verify_with_password(&archive, &output, pw.as_deref().map(String::as_str))?;
+            if files == 0 {
+                println!(
+                    "Repaired {repaired_shards} corrupted shard(s), body {} -> {} (encrypted: pass --password-prompt to verify contents)",
+                    fmt_bytes(main_len),
+                    output.display()
+                );
+            } else {
+                println!(
+                    "Repaired & verified: reconstructed {repaired_shards} corrupted shard(s), body {} ({files} file(s)) -> {}",
+                    fmt_bytes(main_len),
+                    output.display()
+                );
+            }
         }
         Commands::Assoc {
             install,

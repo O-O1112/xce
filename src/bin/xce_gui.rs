@@ -21,11 +21,13 @@ use xce::app_freezer::{
 };
 use xce::codec_zstd::{default_threads, Mode};
 use xce::constants::DEFAULT_EXT;
+use xce::foreign::{detect_foreign_format, extract_foreign, list_foreign, ForeignEntry};
 use xce::format::ArchiveIndex;
 use xce::i18n::Lang;
 use xce::{
-    assoc, is_stream_archive, list_archive, pack_paths_budgeted, repair_and_verify, unpack_archive,
-    unpack_stream, verify_archive,
+    assoc, is_stream_archive, list_archive_with_password, pack_paths_full,
+    repair_and_verify_with_password, unpack_archive_with_password, unpack_stream,
+    verify_archive_with_password,
 };
 
 #[derive(Clone, Copy)]
@@ -537,11 +539,17 @@ struct XceGuiApp {
     pack_solid: bool,
     pack_recovery: u8,
     pack_time_budget: u64,
+    pack_encrypt: bool,
+    pack_password: String,
+    pack_password_confirm: String,
     pack_result: Option<PackResultView>,
     unpack_archive: Option<PathBuf>,
     unpack_dir: Option<PathBuf>,
+    unpack_password: String,
     inspect_archive: Option<PathBuf>,
     inspect_index: Option<ArchiveIndex>,
+    inspect_foreign: Option<(String, Vec<ForeignEntry>)>,
+    inspect_password: String,
     repair_input: Option<PathBuf>,
     repair_output: Option<PathBuf>,
     assoc_status: assoc::AssocStatus,
@@ -583,11 +591,17 @@ impl Default for XceGuiApp {
             pack_solid: true,
             pack_recovery: 0,
             pack_time_budget: 0,
+            pack_encrypt: false,
+            pack_password: String::new(),
+            pack_password_confirm: String::new(),
             pack_result: None,
             unpack_archive: None,
             unpack_dir: None,
+            unpack_password: String::new(),
             inspect_archive: None,
             inspect_index: None,
+            inspect_foreign: None,
+            inspect_password: String::new(),
             repair_input: None,
             repair_output: None,
             assoc_status: assoc::status(),
@@ -790,15 +804,39 @@ impl XceGuiApp {
     }
 
     fn load_inspect_archive(&mut self, path: PathBuf) {
-        match list_archive(&path) {
+        let pw_opt = if self.inspect_password.is_empty() {
+            None
+        } else {
+            Some(self.inspect_password.as_str())
+        };
+        if detect_foreign_format(&path).is_some() {
+            match list_foreign(&path, pw_opt) {
+                Ok((fmt, entries)) => {
+                    self.inspect_archive = Some(path);
+                    self.inspect_index = None;
+                    self.inspect_foreign = Some((fmt.label().to_string(), entries));
+                    self.banner = None;
+                }
+                Err(e) => {
+                    self.inspect_archive = Some(path);
+                    self.inspect_index = None;
+                    self.inspect_foreign = None;
+                    self.banner = Some((false, format!("{e:#}")));
+                }
+            }
+            return;
+        }
+        match list_archive_with_password(&path, pw_opt) {
             Ok(idx) => {
                 self.inspect_archive = Some(path);
                 self.inspect_index = Some(idx);
+                self.inspect_foreign = None;
                 self.banner = None;
             }
             Err(e) => {
                 self.inspect_archive = Some(path);
                 self.inspect_index = None;
+                self.inspect_foreign = None;
                 self.banner = Some((false, format!("{e:#}")));
             }
         }
@@ -825,6 +863,29 @@ impl XceGuiApp {
         if self.pack_inputs.is_empty() {
             return;
         }
+        let pw_opt = if self.pack_encrypt {
+            if self.pack_password.is_empty() {
+                self.banner = Some((
+                    false,
+                    self.lang
+                        .t("已開啟密碼保護，請輸入密碼。", "Encryption is enabled; please enter a password.")
+                        .to_string(),
+                ));
+                return;
+            }
+            if self.pack_password != self.pack_password_confirm {
+                self.banner = Some((
+                    false,
+                    self.lang
+                        .t("兩次輸入的密碼不一致。", "Passwords do not match.")
+                        .to_string(),
+                ));
+                return;
+            }
+            Some(self.pack_password.clone())
+        } else {
+            None
+        };
         let inputs = self.pack_inputs.clone();
         let mode = self.pack_mode;
         let dedup = self.pack_dedup;
@@ -845,7 +906,19 @@ impl XceGuiApp {
         self.rx = Some(rx);
 
         thread::spawn(move || {
-            let res = pack_paths_budgeted(&inputs, &out_path, mode, threads, dedup, solid, recovery, time_budget, false)
+            let res = pack_paths_full(
+                &inputs,
+                &out_path,
+                mode,
+                threads,
+                dedup,
+                solid,
+                recovery,
+                time_budget,
+                false,
+                None,
+                pw_opt.as_deref(),
+            )
                 .map(|stats| PackResultView {
                     out_path,
                     files: stats.files,
@@ -879,10 +952,15 @@ impl XceGuiApp {
             return;
         };
         self.last_reveal_path = Some(out_dir.clone());
+        let pw_opt = if self.unpack_password.is_empty() {
+            None
+        } else {
+            Some(self.unpack_password.clone())
+        };
         let lang = self.lang;
         let (tx, rx) = mpsc::channel();
         self.busy_label = Some(
-            lang.t("正在解壓縮並驗證 BLAKE3 校驗碼", "Extracting and verifying BLAKE3 checksums")
+            lang.t("正在解壓縮並驗證完整性", "Extracting and verifying integrity")
                 .to_string(),
         );
         self.busy_started = Some(Instant::now());
@@ -891,11 +969,29 @@ impl XceGuiApp {
 
         thread::spawn(move || {
             let res = (|| -> anyhow::Result<String> {
+                if detect_foreign_format(&archive).is_some() {
+                    let (fmt, files, bytes, secs) =
+                        extract_foreign(&archive, &out_dir, pw_opt.as_deref())?;
+                    let spd = (bytes as f64 / 1e6) / secs.max(1e-6);
+                    return if lang == Lang::ZhTw {
+                        Ok(format!(
+                            "已解壓 [{}] {files} 個檔案（{}），耗時 {secs:.2} 秒（{spd:.1} MB/s）",
+                            fmt.label(),
+                            fmt_bytes(bytes)
+                        ))
+                    } else {
+                        Ok(format!(
+                            "Extracted [{}] {files} file(s) ({}) in {secs:.2} s ({spd:.1} MB/s)",
+                            fmt.label(),
+                            fmt_bytes(bytes)
+                        ))
+                    };
+                }
                 let (files, bytes, secs) = if is_stream_archive(&archive).unwrap_or(false) {
                     let mut r = std::io::BufReader::new(std::fs::File::open(&archive)?);
                     unpack_stream(&mut r, &out_dir)?
                 } else {
-                    unpack_archive(&archive, &out_dir, false)?
+                    unpack_archive_with_password(&archive, &out_dir, false, pw_opt.as_deref())?
                 };
                 let spd = (bytes as f64 / 1e6) / secs.max(1e-6);
                 if lang == Lang::ZhTw {
@@ -919,6 +1015,11 @@ impl XceGuiApp {
         let Some(archive) = self.inspect_archive.clone() else {
             return;
         };
+        let pw_opt = if self.inspect_password.is_empty() {
+            None
+        } else {
+            Some(self.inspect_password.clone())
+        };
         let lang = self.lang;
         let (tx, rx) = mpsc::channel();
         self.busy_label = Some(
@@ -930,7 +1031,7 @@ impl XceGuiApp {
         self.rx = Some(rx);
 
         thread::spawn(move || {
-            let res = verify_archive(&archive)
+            let res = verify_archive_with_password(&archive, pw_opt.as_deref())
                 .map(|(files, bytes, secs)| {
                     let spd = (bytes as f64 / 1e6) / secs.max(1e-6);
                     if lang == Lang::ZhTw {
@@ -971,10 +1072,27 @@ impl XceGuiApp {
         self.banner = None;
         self.rx = Some(rx);
 
+        let pw_opt = if self.inspect_password.is_empty() {
+            None
+        } else {
+            Some(self.inspect_password.clone())
+        };
         thread::spawn(move || {
-            let res = repair_and_verify(&damaged, &repaired)
+            let res = repair_and_verify_with_password(&damaged, &repaired, pw_opt.as_deref())
                 .map(|(shards, main_len, files)| {
-                    if lang == Lang::ZhTw {
+                    if files == 0 {
+                        if lang == Lang::ZhTw {
+                            format!(
+                                "已修復 {shards} 個分片（{}）；此檔已加密，請至檢視頁輸入密碼重驗",
+                                fmt_bytes(main_len)
+                            )
+                        } else {
+                            format!(
+                                "Repaired {shards} shard(s) ({}); encrypted archive — verify with password on Inspect page",
+                                fmt_bytes(main_len)
+                            )
+                        }
+                    } else if lang == Lang::ZhTw {
                         format!(
                             "已修復 {shards} 個分片並通過 {files} 個檔案完整性驗證（{}）",
                             fmt_bytes(main_len)
@@ -1196,6 +1314,58 @@ impl XceGuiApp {
                 });
             });
         });
+        ui.add_space(6.0);
+
+        // Card 6: Encryption vault
+        win11_card(p).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            let busy = self.is_busy();
+            ui.horizontal(|ui| {
+                ui.vertical(|ui| {
+                    ui.label(
+                        RichText::new(l.t(
+                            "密碼保護保險箱（XChaCha20-Poly1305 + Argon2id）",
+                            "Encrypted vault (XChaCha20-Poly1305 + Argon2id)",
+                        ))
+                        .size(14.0)
+                        .color(p.text_primary),
+                    );
+                    ui.label(
+                        RichText::new(l.t(
+                            "同步加密檔案內容與完整檔名清單，無密碼無法窺探檔案數量或內容。",
+                            "Encrypts all payloads and the entire filename index; hides file count and metadata.",
+                        ))
+                        .size(12.0)
+                        .color(p.text_secondary),
+                    );
+                });
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let st = if self.pack_encrypt { l.t("開", "On") } else { l.t("關", "Off") };
+                    ui.label(RichText::new(st).size(12.5).color(p.text_secondary));
+                    fluent_toggle(ui, p, &mut self.pack_encrypt, !busy);
+                });
+            });
+            if self.pack_encrypt {
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(l.t("密碼：", "Password:")).size(12.5).color(p.text_secondary));
+                    ui.add_enabled(
+                        !busy,
+                        egui::TextEdit::singleline(&mut self.pack_password)
+                            .password(true)
+                            .desired_width(180.0),
+                    );
+                    ui.add_space(12.0);
+                    ui.label(RichText::new(l.t("確認密碼：", "Confirm:")).size(12.5).color(p.text_secondary));
+                    ui.add_enabled(
+                        !busy,
+                        egui::TextEdit::singleline(&mut self.pack_password_confirm)
+                            .password(true)
+                            .desired_width(180.0),
+                    );
+                });
+            }
+        });
 
         ui.add_space(12.0);
         ui.horizontal(|ui| {
@@ -1271,7 +1441,7 @@ impl XceGuiApp {
     fn draw_unpack_page(&mut self, ui: &mut egui::Ui, p: FluentPalette) {
         let l = self.lang;
         ui.label(RichText::new(l.t("解壓縮封存檔", "Unpack archive")).font(FontId::proportional(24.0)).color(p.text_primary));
-        ui.label(RichText::new(l.t("解壓 .xce 封存檔，自動偵測串流格式並全程驗證 BLAKE3 完整性。", "Extract .xce files with automatic stream detection and BLAKE3 verification.")).size(13.0).color(p.text_secondary));
+        ui.label(RichText::new(l.t("解壓 .xce 或主流封存格式（.zip / .7z / .tar.gz / .tar.zst / .tar.xz / .rar）。", "Extract .xce or .zip / .7z / .tar.gz / .tar.zst / .tar.xz / .rar archives.")).size(13.0).color(p.text_secondary));
         ui.add_space(12.0);
 
         win11_card(p).show(ui, |ui| {
@@ -1283,14 +1453,17 @@ impl XceGuiApp {
                         .unpack_archive
                         .as_ref()
                         .map(|x| x.display().to_string())
-                        .unwrap_or_else(|| l.t("拖拉 .xce 檔案到此處或點瀏覽。", "Drop an .xce file here or browse.").to_string());
+                        .unwrap_or_else(|| l.t("拖拉 .xce / .zip / .7z / .tar.* 檔案到此處或點瀏覽。", "Drop an archive file here or browse.").to_string());
                     ui.label(RichText::new(txt).size(12.0).color(p.text_secondary));
                 });
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if secondary_button(ui, p, !self.is_busy(), l.t("瀏覽...", "Browse...")) {
                         if let Some(f) = FileDialog::new()
-                            .set_title(l.t("XCE - 選擇 .xce 封存檔", "XCE - Select Archive"))
-                            .add_filter("XCE Archive", &[DEFAULT_EXT])
+                            .set_title(l.t("XCE - 選擇封存檔", "XCE - Select Archive"))
+                            .add_filter(
+                                "Supported Archives",
+                                &[DEFAULT_EXT, "zip", "7z", "tar", "gz", "tgz", "zst", "xz", "rar"],
+                            )
                             .add_filter("All Files", &["*"])
                             .pick_file()
                         {
@@ -1301,6 +1474,20 @@ impl XceGuiApp {
                         }
                     }
                 });
+            });
+        });
+        ui.add_space(6.0);
+
+        win11_card(p).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(l.t("解密密碼（若封存檔有加密）：", "Password (if encrypted):")).size(13.0).color(p.text_secondary));
+                ui.add_enabled(
+                    !self.is_busy(),
+                    egui::TextEdit::singleline(&mut self.unpack_password)
+                        .password(true)
+                        .desired_width(220.0),
+                );
             });
         });
         ui.add_space(6.0);
@@ -1374,7 +1561,11 @@ impl XceGuiApp {
                     if secondary_button(ui, p, !self.is_busy(), l.t("瀏覽...", "Browse...")) {
                         if let Some(f) = FileDialog::new()
                             .set_title(l.t("XCE - 選擇要檢視的封存檔", "XCE - Inspect Archive"))
-                            .add_filter("XCE Archive", &[DEFAULT_EXT])
+                            .add_filter(
+                                "Supported Archives",
+                                &[DEFAULT_EXT, "zip", "7z", "tar", "gz", "tgz", "zst", "xz", "rar"],
+                            )
+                            .add_filter("All Files", &["*"])
                             .pick_file()
                         {
                             self.load_inspect_archive(f);
@@ -1382,7 +1573,64 @@ impl XceGuiApp {
                     }
                 });
             });
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(l.t("密碼（選填）：", "Password (optional):")).size(12.5).color(p.text_secondary));
+                ui.add_enabled(
+                    !self.is_busy(),
+                    egui::TextEdit::singleline(&mut self.inspect_password)
+                        .password(true)
+                        .desired_width(190.0),
+                );
+                if secondary_button(
+                    ui,
+                    p,
+                    !self.is_busy() && self.inspect_archive.is_some(),
+                    l.t("解鎖 / 重新載入", "Unlock / Reload"),
+                ) {
+                    if let Some(p_arch) = self.inspect_archive.clone() {
+                        self.load_inspect_archive(p_arch);
+                    }
+                }
+            });
         });
+
+        if let Some((fmt_label, f_entries)) = &self.inspect_foreign {
+            ui.add_space(8.0);
+            win11_card(p).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                let meta = if l == Lang::ZhTw {
+                    format!("格式：{fmt_label}  |  共 {} 個檔案", f_entries.len())
+                } else {
+                    format!("Format: {fmt_label}  |  {} file(s)", f_entries.len())
+                };
+                ui.label(RichText::new(meta).size(12.0).color(p.text_secondary));
+                ui.add_space(6.0);
+                egui::ScrollArea::vertical().max_height(280.0).show(ui, |ui| {
+                    egui::Grid::new("win11_foreign_grid").striped(true).spacing([18.0, 6.0]).show(ui, |ui| {
+                        ui.label(RichText::new(l.t("狀態", "State")).size(12.5).color(p.text_secondary));
+                        ui.label(RichText::new(l.t("原始大小", "Original")).size(12.5).color(p.text_secondary));
+                        ui.label(RichText::new(l.t("壓後大小", "Stored")).size(12.5).color(p.text_secondary));
+                        ui.label(RichText::new(l.t("路徑", "Path")).size(12.5).color(p.text_secondary));
+                        ui.end_row();
+                        for e in f_entries {
+                            ui.label(
+                                RichText::new(if e.encrypted {
+                                    l.t("已加密", "encrypted")
+                                } else {
+                                    l.t("一般", "plain")
+                                })
+                                .color(if e.encrypted { p.accent } else { p.text_secondary }),
+                            );
+                            ui.label(fmt_bytes(e.orig_size));
+                            ui.label(fmt_bytes(e.comp_size));
+                            ui.label(&e.rel_path);
+                            ui.end_row();
+                        }
+                    });
+                });
+            });
+        }
 
         if let Some(index) = &self.inspect_index {
             ui.add_space(8.0);

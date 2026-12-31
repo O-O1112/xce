@@ -10,6 +10,7 @@ pub const FORMAT_VERSION: u16 = 1;
 pub const FLAG_STREAM: u16 = 0x0001;
 pub const FLAG_RECOVERY: u16 = 0x0002;
 pub const FLAG_SOLID: u16 = 0x0004;
+pub const FLAG_ENCRYPTED: u16 = 0x0008;
 
 /// 串流模式 frame 標籤。
 pub const STREAM_FRAME_FILE_START: u8 = 1;

@@ -66,7 +66,15 @@
 | **JSONL 列式編碼速度** | `36.0 MB/s` | — | **`157.3 MB/s`** | **`4.37×` 加速** |
 | **JSONL 列式解碼速度** | `401.2 MB/s` | — | **`572.5 MB/s`** | **`1.43×` 加速** |
 
-## App Freezer（`v0.4.0` — 應用冷凍庫與隨點即解啟動器）
+## 加密保險箱與主流格式解壓（`v0.5.0`）
+- **軍事級加密保險箱**（`XChaCha20-Poly1305` + `Argon2id` + `zeroize`，`FLAG_ENCRYPTED = 0x0008`）：
+  - 同時加密**每個區塊內容與整份檔名索引**（無密碼連裡面有幾個檔、叫什麼名字都看不到）。
+  - 完整相容 **`Reed-Solomon REC!`** 恢復記錄：壞軌時先數學修復密文，再用密碼解開並通過 AEAD + BLAKE3 驗證。
+  - CLI 支援 `--password-prompt`（終端機隱藏輸入）與 `XCE_PASSWORD`；GUI 壓縮／解壓／檢視頁皆內建遮蔽密碼欄。
+- **主流格式統一解壓與檢視**（全格式皆套用 Zip Slip 目錄穿越防護）：
+  - **`.zip`**（含密碼保護 ZIP）、**`.7z`**（純 Rust `sevenz-rust2`，含 AES-256 密碼 `.7z`）、**`.tar` / `.tar.gz` / `.tgz` / `.tar.zst` / `.tar.xz`**，以及選配 **`.rar`**（`cargo build --release --features rar`）。
+
+## App Freezer（`v0.4.1` — 應用冷凍庫與隨點即解啟動器）
 - **壓縮待機、隨點即解**：將中小型可攜式 App 資料夾（`Ultra` / `Balanced` + `Solid` + `FastCDC`）冷凍成含 `AppMeta` 的 `.xce`（100% 相容既有 `v0.1`–`v0.3` 封存檔）。
 - **雙啟動入口**：支援 **Windows 桌面 `.lnk` 捷徑**（透過 `xce-gui.exe --run` 做到**零黑窗閃爍**）與 **GUI「應用庫」分頁卡片**，底層共用 `xce run`。
 - **LRU 智慧快取**：預設上限 **`2.00 GB` / `7 天`**（可於設定頁調整），常開秒開、冷門自動回收，並以 `.xce_running.lock` 保護執行中快取不被誤刪。
@@ -113,6 +121,14 @@ xce apps
 xce run MyPortableApp.xce
 xce cache --status
 xce cache --prune
+
+# 加密保險箱（隱藏檔名、可搭配 Reed-Solomon 恢復記錄）
+xce pack .\secret_dir -o vault.xce --mode ultra --recovery 10 --password-prompt
+xce unpack vault.xce -o .\restored --password-prompt
+
+# 統一檢視與解壓既有格式
+xce list bundle.7z
+xce unpack archive.tar.gz -o .\extracted
 ```
 
 ## 授權
