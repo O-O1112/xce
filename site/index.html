@@ -8,7 +8,7 @@
   <meta property="og:title" content="XCE — eXtreme Compression Engine" />
   <meta property="og:description" content="enwik9 1GB 贏過官方 ZIP 102.83 MB、Gemini 桌面版省下 76.3%、100% 本地瀏覽器零上傳體驗。" />
   <meta property="og:type" content="website" />
-  <meta name="theme-color" content="#0b1220" />
+  <meta name="theme-color" content="#000000" />
   <link rel="stylesheet" href="styles.css" />
 </head>
 <body>
@@ -215,8 +215,8 @@
     <section id="workbench" class="section">
       <div class="container">
         <div class="section-head">
-          <h2 data-i18n="wb_title">零上傳瀏覽器體驗台（Zero-Upload Workbench）</h2>
-          <p data-i18n="wb_sub">所有運算 100% 在你的裝置瀏覽器內完成，檔案絕對不會上傳至任何伺服器。目前支援智慧體檢、Shannon 熵值、SHA-256 驗證與本地 GZIP 壓縮／解壓；完整原生 .xce WebAssembly 核心將於下一階段接入。</p>
+          <h2 data-i18n="wb_title">零上傳線上壓縮台（WebAssembly 原生 .xce 核心）</h2>
+          <p data-i18n="wb_sub">內建純 Rust xce-wasm（僅 478 KB），100% 在你的瀏覽器本地端執行、零雲端上傳！可直接打包真實 .xce（LZMA2 + XChaCha20-Poly1305 加密），也能檢視、驗證 BLAKE3、解密與單檔抽出桌面版 .xce 封存檔。</p>
         </div>
 
         <div class="card wb-card">
@@ -263,13 +263,38 @@
               <code id="wb-hash">—</code>
             </div>
 
+            <div class="wb-pw-row">
+              <label for="wb-password" data-i18n="wb_pw_label">加密／解密密碼（選填）</label>
+              <input id="wb-password" type="password" placeholder="XChaCha20-Poly1305 + Argon2id" autocomplete="off" />
+            </div>
+
             <div class="wb-actions">
-              <button id="btn-gz-pack" class="btn btn-primary" type="button" data-i18n="wb_btn_pack">瀏覽器本地 GZIP 壓縮</button>
+              <button id="btn-xce-pack" class="btn btn-primary" type="button" data-i18n="wb_btn_xce_pack">打包為真實 .xce（LZMA2）</button>
+              <button id="btn-xce-inspect" class="btn btn-secondary hidden" type="button" data-i18n="wb_btn_xce_open">解鎖／檢視 .xce</button>
+              <button id="btn-xce-verify" class="btn btn-secondary hidden" type="button" data-i18n="wb_btn_xce_verify">驗證 BLAKE3</button>
+              <button id="btn-gz-pack" class="btn btn-secondary" type="button" data-i18n="wb_btn_pack">本地 GZIP 壓縮</button>
               <button id="btn-gz-unpack" class="btn btn-secondary hidden" type="button" data-i18n="wb_btn_unpack">解壓此 .gz 檔案</button>
               <a id="wb-download" class="btn btn-success hidden" download="" data-i18n="wb_btn_dl">下載結果檔</a>
               <button id="btn-wb-reset" class="btn btn-ghost" type="button" data-i18n="wb_btn_reset">清除</button>
             </div>
             <p id="wb-result" class="wb-result"></p>
+            <div id="xce-inspector" class="xce-inspector hidden">
+              <div id="xce-meta" class="xce-meta"></div>
+              <div class="table-wrap xce-table-wrap">
+                <table>
+                  <thead>
+                    <tr>
+                      <th data-i18n="th_path">檔案路徑</th>
+                      <th data-i18n="th_orig">原始大小</th>
+                      <th data-i18n="th_out">壓後大小</th>
+                      <th data-i18n="th_codec">策略</th>
+                      <th data-i18n="th_action">操作</th>
+                    </tr>
+                  </thead>
+                  <tbody id="xce-entries"></tbody>
+                </table>
+              </div>
+            </div>
           </div>
         </div>
       </div>
@@ -362,6 +387,6 @@
     </div>
   </footer>
 
-  <script src="app.js"></script>
+  <script type="module" src="app.js"></script>
 </body>
 </html>

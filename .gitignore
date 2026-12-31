@@ -1,4 +1,5 @@
 /target
+xce-wasm/target
 **/*.rs.bk
 *.xce
 .DS_Store
