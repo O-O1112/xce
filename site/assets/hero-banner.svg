@@ -1,0 +1,67 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 260" width="960" height="260" role="img" aria-label="XCE — eXtreme Compression Engine">
+  <defs>
+    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#0f172a"/>
+      <stop offset="55%" stop-color="#172033"/>
+      <stop offset="100%" stop-color="#0b1220"/>
+    </linearGradient>
+    <linearGradient id="accent" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#38bdf8"/>
+      <stop offset="100%" stop-color="#60cdff"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="82%" cy="30%" r="42%">
+      <stop offset="0%" stop-color="#38bdf8" stop-opacity="0.22"/>
+      <stop offset="100%" stop-color="#38bdf8" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+
+  <rect width="960" height="260" rx="16" fill="url(#bg)"/>
+  <rect width="960" height="260" rx="16" fill="url(#glow)"/>
+  <rect x="0.75" y="0.75" width="958.5" height="258.5" rx="15.25" fill="none" stroke="#2d3b55" stroke-width="1.5"/>
+
+  <!-- Subtle compression block grid motif on the right -->
+  <g opacity="0.28" transform="translate(690, 42)">
+    <rect x="0" y="0" width="210" height="24" rx="5" fill="#334155"/>
+    <rect x="0" y="0" width="160" height="24" rx="5" fill="#475569"/>
+    <rect x="0" y="34" width="210" height="24" rx="5" fill="#1e293b" stroke="#334155"/>
+    <rect x="0" y="34" width="110" height="24" rx="5" fill="#0ea5e9"/>
+    <rect x="0" y="68" width="210" height="24" rx="5" fill="#1e293b" stroke="#334155"/>
+    <rect x="0" y="68" width="68" height="24" rx="5" fill="#38bdf8"/>
+    <rect x="0" y="102" width="210" height="24" rx="5" fill="#1e293b" stroke="#334155"/>
+    <rect x="0" y="102" width="44" height="24" rx="5" fill="#60cdff"/>
+    <rect x="0" y="136" width="210" height="24" rx="5" fill="#1e293b" stroke="#334155"/>
+    <rect x="0" y="136" width="38" height="24" rx="5" fill="#22c55e"/>
+    <text x="210" y="180" text-anchor="end" font-family="Segoe UI, Arial, sans-serif" font-size="11" fill="#94a3b8">100% → 18.96% lossless</text>
+  </g>
+
+  <!-- Title & Logo Mark -->
+  <g transform="translate(52, 46)">
+    <rect x="0" y="2" width="48" height="48" rx="12" fill="#0ea5e9" fill-opacity="0.16" stroke="#60cdff" stroke-width="1.5"/>
+    <path d="M14 17 L24 27 L34 17 M14 33 L24 23 L34 33" fill="none" stroke="#60cdff" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>
+    <text x="64" y="36" font-family="Segoe UI, Arial, sans-serif" font-size="38" font-weight="700" fill="#f8fafc" letter-spacing="1.5">XCE</text>
+    <rect x="150" y="16" width="58" height="22" rx="11" fill="#0ea5e9" fill-opacity="0.18" stroke="#38bdf8" stroke-opacity="0.6"/>
+    <text x="179" y="31" text-anchor="middle" font-family="Segoe UI, Arial, sans-serif" font-size="11.5" font-weight="600" fill="#7dd3fc">v0.5.0</text>
+  </g>
+
+  <text x="52" y="128" font-family="Segoe UI, Arial, sans-serif" font-size="22" font-weight="600" fill="#e2e8f0">eXtreme Compression Engine</text>
+  <text x="52" y="156" font-family="Segoe UI, Arial, sans-serif" font-size="14" fill="#94a3b8">Pure-Rust adaptive lossless compressor  ·  Win11 Fluent GUI + Fast CLI  ·  繁體中文 / English</text>
+
+  <!-- Metric Pills -->
+  <g transform="translate(52, 184)" font-family="Segoe UI, Arial, sans-serif">
+    <rect x="0" y="0" width="138" height="40" rx="8" fill="#1e293b" stroke="#334155"/>
+    <text x="14" y="16" font-size="10.5" fill="#94a3b8">enwik9 (1.00 GB)</text>
+    <text x="14" y="32" font-size="14" font-weight="700" fill="#60cdff">21.98% (219.8 MB)</text>
+
+    <rect x="150" y="0" width="142" height="40" rx="8" fill="#1e293b" stroke="#334155"/>
+    <text x="164" y="16" font-size="10.5" fill="#94a3b8">agent-bento.exe</text>
+    <text x="164" y="32" font-size="14" font-weight="700" fill="#4ade80">18.96% (5.29×)</text>
+
+    <rect x="304" y="0" width="130" height="40" rx="8" fill="#1e293b" stroke="#334155"/>
+    <text x="318" y="16" font-size="10.5" fill="#94a3b8">vs. Official ZIP</text>
+    <text x="318" y="32" font-size="14" font-weight="700" fill="#facc15">-102.83 MB</text>
+
+    <rect x="446" y="0" width="140" height="40" rx="8" fill="#1e293b" stroke="#334155"/>
+    <text x="460" y="16" font-size="10.5" fill="#94a3b8">Integrity &amp; Repair</text>
+    <text x="460" y="32" font-size="14" font-weight="700" fill="#e2e8f0">BLAKE3 + RS</text>
+  </g>
+</svg>

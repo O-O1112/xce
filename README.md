@@ -11,7 +11,7 @@
 </p>
 
 <p align="center">
-  <strong>English</strong> · <a href="README.zh-TW.md">繁體中文說明</a>
+  <strong>English</strong> · <a href="README.zh-TW.md">繁體中文說明</a> · <a href="https://o-o1112.github.io/xce/"><strong>Official Website &amp; Online Workbench</strong></a>
 </p>
 
 A portable, pure-Rust adaptive lossless compressor shipping **both a native Windows 11 Fluent desktop GUI (`xce-gui`) and a fast CLI (`xce`)**, with live **繁體中文 / English** language switching shared across both editions.

@@ -1,0 +1,367 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>XCE — 極限自適應壓縮引擎 | 官方網站與零上傳線上版</title>
+  <meta name="description" content="以 100% 純 Rust 打造的跨平台無損壓縮工具：Win11 Fluent 桌面版、App Freezer 應用冷凍庫、XChaCha20-Poly1305 加密保險箱、主流格式解壓與零上傳瀏覽器線上體驗台。" />
+  <meta property="og:title" content="XCE — eXtreme Compression Engine" />
+  <meta property="og:description" content="enwik9 1GB 贏過官方 ZIP 102.83 MB、Gemini 桌面版省下 76.3%、100% 本地瀏覽器零上傳體驗。" />
+  <meta property="og:type" content="website" />
+  <meta name="theme-color" content="#0b1220" />
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="container topbar-inner">
+      <a class="brand" href="#top" aria-label="XCE Home">
+        <span class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M5 7l7 6 7-6M5 17l7-6 7 6"/>
+          </svg>
+        </span>
+        <span class="brand-name">XCE</span>
+        <span class="version-pill" id="nav-version">v0.5.0</span>
+      </a>
+      <nav class="nav-links" aria-label="Primary">
+        <a href="#benchmarks" data-i18n="nav_bench">實測數據</a>
+        <a href="#simulator" data-i18n="nav_sim">傳檔模擬器</a>
+        <a href="#workbench" data-i18n="nav_wb">線上體驗台</a>
+        <a href="#features" data-i18n="nav_feat">核心特色</a>
+        <a href="#download" data-i18n="nav_dl">下載</a>
+      </nav>
+      <div class="nav-actions">
+        <button id="lang-toggle" class="btn btn-ghost btn-sm" type="button">English</button>
+        <a class="btn btn-primary btn-sm" href="https://github.com/O-O1112/xce" target="_blank" rel="noopener">GitHub</a>
+      </div>
+    </div>
+  </header>
+
+  <main id="top">
+    <!-- Hero -->
+    <section class="hero">
+      <div class="container hero-grid">
+        <div class="hero-copy">
+          <div class="eyebrow" data-i18n="hero_eyebrow">100% 純 Rust · 零外部執行檔 · 100% 位元級無損</div>
+          <h1 data-i18n="hero_title">壓到極限，點開秒用，<br />而且完全守住你的隱私。</h1>
+          <p class="hero-sub" data-i18n="hero_sub">
+            XCE 結合智慧檔案分派、多區塊並行 LZMA2/BCJ2、App Freezer 應用冷凍庫、XChaCha20-Poly1305 加密保險箱與主流格式解壓，提供原生 Windows 11 Fluent 桌面版與零上傳瀏覽器體驗台。
+          </p>
+          <div class="hero-cta">
+            <a class="btn btn-primary btn-lg" href="#download" data-i18n="cta_download">下載最新版本</a>
+            <a class="btn btn-secondary btn-lg" href="#workbench" data-i18n="cta_try">免安裝線上試用</a>
+            <a class="btn btn-ghost btn-lg" href="https://github.com/O-O1112/xce" target="_blank" rel="noopener" data-i18n="cta_star">給我們 Star</a>
+          </div>
+          <div class="hero-trust" data-i18n="hero_trust">支援 Windows / Linux / macOS · 繁體中文 / English 雙語切換 · MIT 開源授權</div>
+        </div>
+
+        <div class="hero-panel">
+          <div class="metric-card highlight">
+            <span class="metric-label" data-i18n="m1_label">enwik9（1.00 GB 維基百科 XML）</span>
+            <strong class="metric-value cyan">219.76 MB</strong>
+            <span class="metric-note" data-i18n="m1_note">壓縮率 21.98% · 比官方 ZIP 小 102.83 MB</span>
+          </div>
+          <div class="metric-row">
+            <div class="metric-card">
+              <span class="metric-label">Gemini App Freezer</span>
+              <strong class="metric-value green">-76.3%</strong>
+              <span class="metric-note">832.58 → 197.71 MB</span>
+            </div>
+            <div class="metric-card">
+              <span class="metric-label">agent-bento.exe</span>
+              <strong class="metric-value amber">18.96%</strong>
+              <span class="metric-note">9.31 → 1.76 MB (5.29×)</span>
+            </div>
+          </div>
+          <div class="metric-card compact">
+            <div class="compact-row">
+              <span data-i18n="m4_left">加密 + 防壞軌</span>
+              <strong>XChaCha20-Poly1305 + Argon2id + RS</strong>
+            </div>
+            <div class="compact-row">
+              <span data-i18n="m4_right">主流格式解壓</span>
+              <strong>.xce · .zip · .7z · .tar.* · (.rar)</strong>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Benchmarks -->
+    <section id="benchmarks" class="section">
+      <div class="container">
+        <div class="section-head">
+          <h2 data-i18n="bench_title">本機 Release 實測數據</h2>
+          <p data-i18n="bench_sub">所有數據皆於 Ryzen 7 5800H（16 執行緒 / 15.3 GB RAM）實機量測，100% 通過 BLAKE3 與 SHA-256 驗證。</p>
+        </div>
+
+        <div class="chart-grid">
+          <figure class="card chart-card">
+            <img src="assets/benchmark-enwik9.svg" alt="enwik9 1.00 GB Compression Benchmark" loading="lazy" />
+          </figure>
+          <figure class="card chart-card">
+            <img src="assets/benchmark-real-world.svg" alt="Real-World Compression Ratios" loading="lazy" />
+          </figure>
+        </div>
+
+        <div class="card table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th data-i18n="th_target">測試標靶</th>
+                <th data-i18n="th_orig">原始大小</th>
+                <th data-i18n="th_out">壓後大小</th>
+                <th data-i18n="th_ratio">壓縮率</th>
+                <th data-i18n="th_mode">模式 / 策略</th>
+                <th data-i18n="th_time">耗時</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><strong>Gemini Desktop</strong> <span class="tag">App Freezer</span></td>
+                <td>832.58 MB</td>
+                <td class="green"><strong>197.71 MB</strong></td>
+                <td><strong>23.75%</strong> (-76.3%)</td>
+                <td>Ultra + Solid</td>
+                <td>239.43 s</td>
+              </tr>
+              <tr>
+                <td><strong>enwik9 XML</strong> (1.00 GB)</td>
+                <td>1,000.00 MB</td>
+                <td class="cyan"><strong>219.76 MB</strong></td>
+                <td><strong>21.98%</strong> (-102.8 MB vs ZIP)</td>
+                <td>Ultra ×4 LZMA2-9e</td>
+                <td>265.42 s</td>
+              </tr>
+              <tr>
+                <td><strong>enwik9 XML</strong> (Fast)</td>
+                <td>1,000.00 MB</td>
+                <td>320.58 MB</td>
+                <td>32.06%</td>
+                <td>Fast (Zstd-3)</td>
+                <td><strong>9.95 s</strong></td>
+              </tr>
+              <tr>
+                <td><strong>agent-bento.exe</strong></td>
+                <td>9.31 MB</td>
+                <td class="green"><strong>1.76 MB</strong></td>
+                <td><strong>18.96%</strong> (5.29×)</td>
+                <td>Max (lzma2+bcj2)</td>
+                <td>27.27 s</td>
+              </tr>
+              <tr>
+                <td><strong>cloudtime.exe</strong></td>
+                <td>12.96 MB</td>
+                <td>2.85 MB</td>
+                <td>22.02% (4.55×)</td>
+                <td>Ultra (lzma2+bcj2)</td>
+                <td><strong>5.81 s</strong></td>
+              </tr>
+              <tr>
+                <td><strong>xce/src/</strong> (19 files)</td>
+                <td>242.77 KB</td>
+                <td><strong>46.60 KB</strong></td>
+                <td><strong>19.20%</strong> (Solid -27.0%)</td>
+                <td>Ultra --solid</td>
+                <td>0.13 s</td>
+              </tr>
+              <tr>
+                <td><strong>sample.jpg</strong> (lossless)</td>
+                <td>10.73 KB</td>
+                <td>7.74 KB payload</td>
+                <td>72.13% (-27.9%)</td>
+                <td>lepton_jpeg</td>
+                <td>0.01 s</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- Transfer Time Simulator -->
+    <section id="simulator" class="section section-alt">
+      <div class="container">
+        <div class="section-head">
+          <h2 data-i18n="sim_title">「A 傳 B 總耗時」互動模擬器</h2>
+          <p data-i18n="sim_sub">根據實測 enwik9 壓縮率與速度，即時估算「A 壓縮 ＋ 網路傳輸 ＋ B 解壓」哪一檔最快。</p>
+        </div>
+
+        <div class="card sim-card">
+          <div class="sim-controls">
+            <div class="control-group">
+              <label for="bw-slider">
+                <span data-i18n="sim_bw">固定網路頻寬</span>
+                <strong id="bw-readout" class="cyan">10 MB/s</strong>
+              </label>
+              <input id="bw-slider" type="range" min="1" max="100" value="10" step="1" />
+            </div>
+            <div class="control-group size-switch">
+              <span class="control-label" data-i18n="sim_size">模擬檔案大小</span>
+              <div class="segmented" role="group" aria-label="File size">
+                <button type="button" class="seg-btn active" data-size="1">1 GB</button>
+                <button type="button" class="seg-btn" data-size="10">10 GB</button>
+              </div>
+            </div>
+          </div>
+
+          <div id="sim-results" class="sim-bars" aria-live="polite"></div>
+          <div class="sim-footnote" id="sim-winner"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Zero-Upload Online Workbench -->
+    <section id="workbench" class="section">
+      <div class="container">
+        <div class="section-head">
+          <h2 data-i18n="wb_title">零上傳瀏覽器體驗台（Zero-Upload Workbench）</h2>
+          <p data-i18n="wb_sub">所有運算 100% 在你的裝置瀏覽器內完成，檔案絕對不會上傳至任何伺服器。目前支援智慧體檢、Shannon 熵值、SHA-256 驗證與本地 GZIP 壓縮／解壓；完整原生 .xce WebAssembly 核心將於下一階段接入。</p>
+        </div>
+
+        <div class="card wb-card">
+          <div id="drop-zone" class="drop-zone" tabindex="0" role="button" aria-label="Drop file or click to select">
+            <div class="drop-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" width="28" height="28" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M12 16V4m0 0l-4 4m4-4l4 4M4 17v2a2 2 0 002 2h12a2 2 0 002-2v-2"/>
+              </svg>
+            </div>
+            <p class="drop-title" data-i18n="wb_drop_title">拖拉任意檔案到此處，或點擊選擇檔案</p>
+            <p class="drop-hint" data-i18n="wb_drop_hint">完全本機運算 · 零雲端上傳 · 單檔建議 ≤ 100 MB（大檔請用桌面版 xce-gui）</p>
+            <input id="file-input" type="file" hidden />
+          </div>
+
+          <div id="wb-output" class="wb-output hidden">
+            <div class="wb-stats">
+              <div class="wb-stat">
+                <span data-i18n="wb_fname">檔案名稱</span>
+                <strong id="wb-name">—</strong>
+              </div>
+              <div class="wb-stat">
+                <span data-i18n="wb_size">原始大小</span>
+                <strong id="wb-size">—</strong>
+              </div>
+              <div class="wb-stat">
+                <span data-i18n="wb_class">智慧分類</span>
+                <strong id="wb-class" class="cyan">—</strong>
+              </div>
+              <div class="wb-stat">
+                <span data-i18n="wb_entropy">Shannon 熵值</span>
+                <strong id="wb-entropy">—</strong>
+              </div>
+            </div>
+
+            <div class="entropy-wrap">
+              <div class="entropy-track">
+                <div id="entropy-fill" class="entropy-fill"></div>
+              </div>
+              <p id="wb-advice" class="wb-advice"></p>
+            </div>
+
+            <div class="hash-box">
+              <span>SHA-256</span>
+              <code id="wb-hash">—</code>
+            </div>
+
+            <div class="wb-actions">
+              <button id="btn-gz-pack" class="btn btn-primary" type="button" data-i18n="wb_btn_pack">瀏覽器本地 GZIP 壓縮</button>
+              <button id="btn-gz-unpack" class="btn btn-secondary hidden" type="button" data-i18n="wb_btn_unpack">解壓此 .gz 檔案</button>
+              <a id="wb-download" class="btn btn-success hidden" download="" data-i18n="wb_btn_dl">下載結果檔</a>
+              <button id="btn-wb-reset" class="btn btn-ghost" type="button" data-i18n="wb_btn_reset">清除</button>
+            </div>
+            <p id="wb-result" class="wb-result"></p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Features & Architecture -->
+    <section id="features" class="section section-alt">
+      <div class="container">
+        <div class="section-head">
+          <h2 data-i18n="feat_title">為什麼不是又一個 ZIP 工具？</h2>
+          <p data-i18n="feat_sub">從壓縮演算法、防壞軌修復到隨點即解應用冷凍庫，專為現代效能與隱私設計。</p>
+        </div>
+
+        <figure class="card chart-card arch-card">
+          <img src="assets/xce-architecture.svg" alt="XCE Adaptive Lossless Pipeline Architecture" loading="lazy" />
+        </figure>
+
+        <div class="feature-grid">
+          <article class="card feat-card">
+            <h3 data-i18n="f1_t">智慧精準分派 + Solid</h3>
+            <p data-i18n="f1_d">自動辨識 JPEG、JSONL、CSV、WAV/BMP 與 x86 執行檔，直通最適合管線；Solid 合併相似小檔共用字典，專案資料夾再省 27%。</p>
+          </article>
+          <article class="card feat-card">
+            <h3 data-i18n="f2_t">App Freezer 應用冷凍庫</h3>
+            <p data-i18n="f2_d">把中小型綠色軟體冷凍成 .xce，雙擊桌面捷徑無黑窗秒解啟動；內建 LRU 智慧快取、Overlay 存檔保護與外部程序衝突防呆。</p>
+          </article>
+          <article class="card feat-card">
+            <h3 data-i18n="f3_t">軍事級加密保險箱</h3>
+            <p data-i18n="f3_d">採用 Argon2id + XChaCha20-Poly1305 AEAD 與 zeroize，同時隱藏檔名清單與檔案數，可與 Reed-Solomon 恢復記錄併用。</p>
+          </article>
+          <article class="card feat-card">
+            <h3 data-i18n="f4_t">主流格式統一解壓</h3>
+            <p data-i18n="f4_d">內建 .zip（含密碼）、.7z（AES-256）、.tar / .gz / .zst / .xz 與選配 .rar 唯讀解壓與檢視，全程套用 Zip Slip 防護。</p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <!-- Download & Monetization/Support -->
+    <section id="download" class="section">
+      <div class="container">
+        <div class="section-head">
+          <h2 data-i18n="dl_title">下載 XCE 桌面版與 CLI</h2>
+          <p id="dl-meta" data-i18n="dl_sub">正在向 GitHub 同步最新 Release 資訊...</p>
+        </div>
+
+        <div class="dl-grid">
+          <div class="card dl-card">
+            <div class="dl-os">Windows (x64)</div>
+            <p class="dl-desc" data-i18n="dl_win_d">含 Win11 Fluent 桌面版（xce-gui.exe）與命令列版（xce.exe），免管理員註冊 .xce 檔案關聯。</p>
+            <a id="dl-win-btn" class="btn btn-primary" href="https://github.com/O-O1112/xce/releases/latest" target="_blank" rel="noopener" data-i18n="dl_btn">立即下載</a>
+            <span id="dl-win-size" class="dl-size">xce-x86_64-pc-windows-msvc.zip</span>
+          </div>
+          <div class="card dl-card">
+            <div class="dl-os">Linux (x64)</div>
+            <p class="dl-desc" data-i18n="dl_lin_d">純靜態高效能 Rust 建置，內建 --stream 管線模式，輕鬆整合伺服器備份腳本。</p>
+            <a id="dl-lin-btn" class="btn btn-secondary" href="https://github.com/O-O1112/xce/releases/latest" target="_blank" rel="noopener" data-i18n="dl_btn">立即下載</a>
+            <span id="dl-lin-size" class="dl-size">xce-x86_64-unknown-linux-gnu.tar.gz</span>
+          </div>
+          <div class="card dl-card">
+            <div class="dl-os">macOS (ARM64)</div>
+            <p class="dl-desc" data-i18n="dl_mac_d">專為 Apple Silicon 原生編譯，零外部相依性，支援完整加密與格式解壓。</p>
+            <a id="dl-mac-btn" class="btn btn-secondary" href="https://github.com/O-O1112/xce/releases/latest" target="_blank" rel="noopener" data-i18n="dl_btn">立即下載</a>
+            <span id="dl-mac-size" class="dl-size">xce-aarch64-apple-darwin.tar.gz</span>
+          </div>
+        </div>
+
+        <div class="card support-card">
+          <div>
+            <h3 data-i18n="sup_title">開源免費，也歡迎支持與商業合作</h3>
+            <p data-i18n="sup_desc">XCE 核心採用 MIT 授權完全免費。如果你的團隊想將 XCE 的 FastCDC 增量去重與 BCJ2/LZMA2 整合進遊戲更新器、備份系統，或期待數位簽章 Pro 版，歡迎透過 GitHub Issues / Discussions 聯繫。</p>
+          </div>
+          <div class="support-actions">
+            <a class="btn btn-primary" href="https://github.com/O-O1112/xce" target="_blank" rel="noopener" data-i18n="cta_star">給我們 Star</a>
+            <a class="btn btn-secondary" href="https://github.com/O-O1112/xce/issues/new" target="_blank" rel="noopener" data-i18n="sup_contact">回報 / 商業洽詢</a>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="footer">
+    <div class="container footer-inner">
+      <span>XCE — eXtreme Compression Engine · MIT License</span>
+      <div class="footer-links">
+        <a href="https://github.com/O-O1112/xce" target="_blank" rel="noopener">GitHub</a>
+        <a href="https://github.com/O-O1112/xce/releases" target="_blank" rel="noopener">Releases</a>
+        <a href="https://github.com/O-O1112/xce/blob/main/docs/spec/format-v1.md" target="_blank" rel="noopener" data-i18n="foot_spec">格式規格書</a>
+      </div>
+    </div>
+  </footer>
+
+  <script src="app.js"></script>
+</body>
+</html>

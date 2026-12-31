@@ -11,7 +11,7 @@
 </p>
 
 <p align="center">
-  <a href="README.md">English README</a> · <strong>繁體中文</strong>
+  <a href="README.md">English README</a> · <strong>繁體中文</strong> · <a href="https://o-o1112.github.io/xce/"><strong>官方網站與零上傳線上版</strong></a>
 </p>
 
 以 **100% 純 Rust** 打造的跨平台無損自適應壓縮工具，同時提供 **Windows 11 Fluent 桌面 UI 版（`xce-gui`）** 與 **CLI 命令列版（`xce`）**，兩者共用**繁體中文／English 即時切換**偏好（預設繁體中文）。
